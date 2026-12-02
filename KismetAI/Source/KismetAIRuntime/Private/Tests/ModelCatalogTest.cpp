@@ -7,7 +7,11 @@
 #include "KismetAIAnthropicProvider.h"
 #include "KismetAIOpenAIProvider.h"
 #include "KismetAIMinimaxProvider.h"
+#include "KismetAIEmbeddedConfig.h"
+#include "KismetAIModelRegistry.h"
 #include "KismetAIProviderProfile.h"
+#include "Fakes/FixtureTransport.h"
+#include "Interfaces/IPluginManager.h"
 #include "Misc/AutomationTest.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -220,6 +224,64 @@ bool FModelCatalog_CurrentPrices::RunTest(const FString& Parameters)
 	TestEqual(TEXT("GPT-6.1 Sol >272K input"), FKismetAIAgent::GetModelCost(TEXT("gpt-6.1-sol"), false, 300000).InputPerMillion, 4.0);
 	TestEqual(TEXT("GPT-6 Astra fast output"), FKismetAIAgent::GetModelCost(TEXT("gpt-6-astra"), true).OutputPerMillion, 100.0);
 	TestEqual(TEXT("OpenAI has no cache-write charge"), FKismetAIAgent::GetModelCost(TEXT("gpt-6-luna")).CacheWritePerMillion, 0.0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FModelCatalog_ArgonPrices,
+	"KismetAI.ModelCatalog.ArgonPrices", ModelCatalogTestFlags)
+bool FModelCatalog_ArgonPrices::RunTest(const FString& Parameters)
+{
+	const FModelCost Direct = FKismetAIAgent::GetModelCost(TEXT("gemini-4-argon"));
+	TestEqual(TEXT("Google direct input"), Direct.InputPerMillion, 4.0);
+	TestEqual(TEXT("Google direct output"), Direct.OutputPerMillion, 20.0);
+	TestEqual(TEXT("Google direct cache read"), Direct.CacheReadPerMillion, 0.20);
+	TestEqual(TEXT("Google direct cache write"), Direct.CacheWritePerMillion, 0.0);
+
+	const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("KismetAI"));
+	if (!TestNotNull(TEXT("KismetAI plugin"), Plugin.Get())) return false;
+	const TCHAR* CatalogName = TEXT("models.json");
+	FString Json;
+	if (!TestTrue(TEXT("Can read the shipped model catalog"), KismetAIEmbeddedConfig::LoadConfigFile(
+		CatalogName, Plugin->GetBaseDir() / TEXT("Config") / CatalogName, Json))) return false;
+	FKismetAIModelCatalog Catalog;
+	FString Error;
+	const bool bLoaded = Catalog.LoadFromJson(Json, Error);
+	if (!TestTrue(TEXT("Shipped catalog loads: ") + Error, bLoaded)) return false;
+
+	const FKismetAIProviderRegistry& Providers = FKismetAIProviderRegistry::Get();
+	const FKismetAIProviderProfile* OpenRouter = Providers.Find(TEXT("openrouter"));
+	if (!TestNotNull(TEXT("OpenRouter profile"), OpenRouter)) return false;
+	const auto Fetcher = MakeShared<KismetAIFixtureTransport::FFixtureHttpFetcher>();
+	FKismetAIModelRegistry Registry(Catalog, Providers, Fetcher, FString());
+	FKismetAIAgentConfig Config;
+	Config.ProviderKeys.Add(TEXT("openrouter"), TEXT("test-key"));
+	Config.bProviderEnvironmentResolved = true;
+
+	const TCHAR* ModelId = TEXT("google/gemini-4-argon");
+	Registry.RefreshProvider(Config, *OpenRouter);
+	const TOptional<FKismetAIProviderModelState> Unavailable = Registry.GetState(OpenRouter->Id);
+	TestTrue(TEXT("Models API was unreachable"), Unavailable.IsSet() && !Unavailable->bReachable && !Unavailable->bLive);
+	const FKismetAIModelEntry* Fallback = Catalog.Find(ModelId);
+	if (!TestNotNull(TEXT("Argon resolves after an unavailable refresh"), Fallback)) return false;
+	TestEqual(TEXT("OpenRouter fallback input"), Fallback->Price.Input, 4.0);
+	TestEqual(TEXT("OpenRouter fallback output"), Fallback->Price.Output, 20.0);
+	TestEqual(TEXT("OpenRouter fallback cache read"), Fallback->Price.CacheRead, 0.20);
+	TestEqual(TEXT("OpenRouter fallback cache write"), Fallback->Price.CacheWrite, 0.375);
+
+	Fetcher->On(TEXT("https://openrouter.ai/api/v1/models"), 200, TEXT(R"({"data":[{
+		"id":"google/gemini-4-argon","name":"Google: Gemini 4 Argon",
+		"pricing":{"prompt":"0.000003","completion":"0.000015",
+		"input_cache_read":"0.00000015","input_cache_write":"0.00000025"}
+	}]})"));
+	Registry.RefreshProvider(Config, *OpenRouter);
+	const TOptional<FKismetAIProviderModelState> Refreshed = Registry.GetState(OpenRouter->Id);
+	TestTrue(TEXT("Models API refresh succeeded"), Refreshed.IsSet() && Refreshed->bLive);
+	const FKismetAIModelEntry* Live = Catalog.Find(ModelId);
+	if (!TestNotNull(TEXT("Argon resolves after a successful refresh"), Live)) return false;
+	TestEqual(TEXT("OpenRouter live input"), Live->Price.Input, 3.0, 1e-9);
+	TestEqual(TEXT("OpenRouter live output"), Live->Price.Output, 15.0, 1e-9);
+	TestEqual(TEXT("OpenRouter live cache read"), Live->Price.CacheRead, 0.15, 1e-9);
+	TestEqual(TEXT("OpenRouter live cache write"), Live->Price.CacheWrite, 0.25, 1e-9);
 	return true;
 }
 

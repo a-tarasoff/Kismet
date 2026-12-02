@@ -215,8 +215,9 @@
 			"picker": true,
 			"context_window": 1048576,
 			"max_output_tokens": 65536,
-			"_comment": "Introductory price through 2026-11-30; $4 / $20 from 2026-12-01 (aistudio.google.com/docs/pricing). Cache price not published for the OpenAI-compatible endpoint; 10% of input is an estimate.",
-			"pricing": { "input": 2.0, "output": 10.0, "cache_read": 0.2, "cache_write": 0.0 },
+			"_comment": "Standard rates checked 2026-12-01. Google direct uses implicit caching only (aistudio.google.com/docs/pricing#gemini-4-argon). The OpenRouter fallback follows the Standard endpoint (openrouter.ai/api/v1/models/google/gemini-4-argon/endpoints).",
+			"pricing": { "input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 0.0 },
+			"openrouter_pricing": { "input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 0.375 },
 			"capabilities": { "reasoning": true, "effort": ["low", "medium", "high"] }
 		},
 		{

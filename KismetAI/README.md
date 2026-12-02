@@ -19,6 +19,13 @@ handled by your provider; there is no Kismet checkout.
 See [INSTALL.md](INSTALL.md) for build commands.
 Keep your project in source control and review generated edits.
 
+### Gemini 4 Argon cost estimates
+
+The bundled Standard rates are in USD per million tokens, checked December 1, 2026.
+
+- Google direct uses $4 input, $20 output and $0.20 cache read. Google supports implicit caching only. [Google pricing](https://aistudio.google.com/docs/pricing#gemini-4-argon)
+- OpenRouter uses $4 input, $20 output, $0.20 cache read and $0.375 cache write as its fallback. Kismet uses the rates reported by a successful Models API refresh and keeps the bundled cache-write rate if OpenRouter omits it. [OpenRouter endpoint pricing](https://openrouter.ai/api/v1/models/google/gemini-4-argon/endpoints)
+
 ## Development
 
 The editor adapter lives in `Source/KismetAI`, the provider-neutral runtime in
