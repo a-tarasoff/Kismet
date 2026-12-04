@@ -192,7 +192,8 @@ def publish(root):
         response = s3.get_object(Bucket=bucket, Key=key)
         digest = hashlib.sha256()
         size = 0
-        with response['Body'] as stream:
+        stream = response['Body']
+        with stream:
             for chunk in stream.iter_chunks(chunk_size=1024 * 1024):
                 digest.update(chunk)
                 size += len(chunk)
