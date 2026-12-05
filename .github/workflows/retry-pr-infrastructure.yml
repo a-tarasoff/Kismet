@@ -1,0 +1,36 @@
+name: Retry PR infrastructure failures
+
+on:
+  workflow_run:
+    workflows: [Validate release matrix, Static checks]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: retry-pr-infrastructure-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.run_attempt == 1 &&
+      contains(fromJSON('["cancelled", "failure", "timed_out"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Retry a confirmed infrastructure failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/retry_pr_infrastructure.py
