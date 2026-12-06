@@ -19,6 +19,7 @@ jobs:
     environment: release-production
     env:
       GH_TOKEN: ${{ github.token }}
+      RELEASES_BASE_URL: https://releases.kismetai.io
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,6 +43,8 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_R2_SECRET_ACCESS_KEY }}
           R2_ENDPOINT_URL: ${{ vars.RELEASE_R2_ENDPOINT_URL }}
           R2_BUCKET: kismetai-releases
-          RELEASES_BASE_URL: https://releases.kismetai.io
           RELEASE_DATABASE_URL: ${{ secrets.RELEASE_DATABASE_URL }}
         run: python .github/scripts/release_gate.py publish
+      - name: Verify the public download page and installer manifests
+        timeout-minutes: 6
+        run: python .github/scripts/verify_live_release.py --releases-base-url "$RELEASES_BASE_URL"

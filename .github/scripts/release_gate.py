@@ -13,6 +13,10 @@ def validate_version(version):
     return version
 
 
+def archive_key(version, asset):
+    return f'{version}/{asset["sha256"]}/{asset["name"]}'
+
+
 def inventory(root, version, commit):
     validate_version(version)
     if not re.fullmatch('[0-9a-f]{40}', commit):
@@ -177,7 +181,7 @@ def publish(root):
     # Content-addressed keys prevent retry or concurrent candidates overwriting bytes.
     locations = {}
     for asset in receipt['assets']:
-        key = f'{receipt["version"]}/{asset["sha256"]}/{asset["name"]}'
+        key = archive_key(receipt['version'], asset)
         try:
             s3.head_object(Bucket=bucket, Key=key)
         except ClientError as error:
@@ -188,7 +192,8 @@ def publish(root):
         response = s3.get_object(Bucket=bucket, Key=key)
         digest = hashlib.sha256()
         size = 0
-        with response['Body'] as stream:
+        stream = response['Body']
+        with stream:
             for chunk in stream.iter_chunks(chunk_size=1024 * 1024):
                 digest.update(chunk)
                 size += len(chunk)

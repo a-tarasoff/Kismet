@@ -204,25 +204,25 @@ class PromotionSafetyTests(unittest.TestCase):
         import json
         import types
         from unittest.mock import MagicMock, patch
+        from botocore.response import StreamingBody
         from release_gate import publish
         receipt = inventory(self.root, '1.2.3', 'a' * 40)
         event = self.root / 'event.json'
         event.write_text(json.dumps({'release': {'body': 'Smoke-tested release notes'}}))
-        class Body(io.BytesIO):
-            def iter_chunks(self, chunk_size):
-                yield self.read()
+
+        def get_object(*, Bucket, Key):
+            payload = (self.root / Key.rsplit('/', 1)[-1]).read_bytes()
+            return {'Body': StreamingBody(io.BytesIO(payload), len(payload))}
+
         s3 = MagicMock()
-        s3.get_object.side_effect = lambda **kw: {'Body': Body((self.root / kw['Key'].split('/')[-1]).read_bytes())}
+        s3.get_object.side_effect = get_object
         boto = types.ModuleType('boto3')
         boto.client = MagicMock(return_value=s3)
         database = types.ModuleType('psycopg')
         database.connect = MagicMock()
         cursor = database.connect.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
         cursor.fetchone.return_value = None
-        exceptions = types.ModuleType('botocore.exceptions')
-        exceptions.ClientError = type('ClientError', (Exception,), {})
-        with patch.dict('sys.modules', {'boto3': boto, 'psycopg': database,
-                                       'botocore.exceptions': exceptions}), \
+        with patch.dict('sys.modules', {'boto3': boto, 'psycopg': database}), \
              patch.dict('os.environ', {'RELEASES_BASE_URL': 'https://example.invalid',
                                        'R2_ENDPOINT_URL': 'https://example.invalid', 'R2_BUCKET': 'test',
                                        'RELEASE_DATABASE_URL': 'test', 'GITHUB_EVENT_PATH': str(event)}), \
@@ -239,21 +239,17 @@ class PromotionSafetyTests(unittest.TestCase):
         import io
         import types
         from unittest.mock import MagicMock, patch
+        from botocore.response import StreamingBody
         from release_gate import publish
         receipt = inventory(self.root, '1.2.3', 'a' * 40)
-        class Body(io.BytesIO):
-            def iter_chunks(self, chunk_size):
-                yield self.read()
+        payload = b'corrupt upload'
         s3 = MagicMock()
-        s3.get_object.return_value = {'Body': Body(b'corrupt upload')}
+        s3.get_object.return_value = {'Body': StreamingBody(io.BytesIO(payload), len(payload))}
         boto = types.ModuleType('boto3')
         boto.client = MagicMock(return_value=s3)
         database = types.ModuleType('psycopg')
         database.connect = MagicMock()
-        exceptions = types.ModuleType('botocore.exceptions')
-        exceptions.ClientError = type('ClientError', (Exception,), {})
-        with patch.dict('sys.modules', {'boto3': boto, 'psycopg': database,
-                                       'botocore.exceptions': exceptions}), \
+        with patch.dict('sys.modules', {'boto3': boto, 'psycopg': database}), \
              patch.dict('os.environ', {'RELEASES_BASE_URL': 'https://example.invalid',
                                        'R2_ENDPOINT_URL': 'https://example.invalid', 'R2_BUCKET': 'test'}), \
              patch('release_gate.validate_published', return_value=receipt):

@@ -18,6 +18,13 @@ uploads the exact archives to R2, verifies the uploaded objects, then inserts
 all eight Supabase release rows, including the published release notes, in one
 transaction. It does not rebuild.
 
+After the transaction commits, the workflow gives the public download page and
+the JSON and per-build text installer manifests up to five minutes to reflect
+the new release. These unauthenticated checks compare the stable version, archive
+URLs and SHA-256 hashes for all eight binary builds against the frozen release
+receipt. The installer manifests must also report the expected byte sizes. If
+the public responses still disagree, the workflow fails with the last mismatch.
+
 Later merges never edit a draft's body, target commit or existing assets. If an
 upload is interrupted, rerun the failed draft job with its original artifacts.
 It verifies existing bytes and uploads only missing files, with the receipt last.
@@ -27,7 +34,8 @@ manually replace candidate assets after smoke testing.
 
 Publishing before upload completion fails receipt validation. A promotion failure
 leaves GitHub published but does not advertise a partial catalogue matrix.
-Retry the failed publishing run after fixing its cause. Identical catalogue rows
+Public verification runs after the catalogue commits. Retry the failed
+publishing run for the same release after fixing its cause. Identical catalogue rows
 are accepted on retry; different existing rows fail. R2 objects use
 version/hash/name keys and are never overwritten.
 

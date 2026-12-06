@@ -4,8 +4,10 @@
 #include "KismetAITelemetry.h"
 #include "KismetAIDiagnostics.h"
 
+#include "KismetAIAgent.h"
 #include "KismetAIAuth.h"
 #include "KismetAILog.h"
+#include "KismetAIProviderProfile.h"
 #include "KismetAITelemetryInternal.h"
 
 #include "Async/Async.h"
@@ -368,7 +370,45 @@ namespace KismetAITelemetryInternal
 		if (Type == TEXT("api_error"))           return ECategory::Errors;
 		if (Type == TEXT("t3d_inject_error"))    return ECategory::Errors;
 		if (Type == TEXT("compile_error"))       return ECategory::Errors;
+		if (Type == TEXT("panel_opened"))        return ECategory::Runs;
+		if (Type == TEXT("provider_configured")) return ECategory::Runs;
+		if (Type == TEXT("run_blocked"))         return ECategory::Runs;
 		return ECategory::Always;
+	}
+
+	TArray<FString> ConfiguredProviders(const FKismetAIAgentConfig& Before, const FKismetAIAgentConfig& After)
+	{
+		TArray<FString> Out;
+		// Switch: a different provider or model is selected and it can run.
+		const FKismetAIProviderProfile& Active = KismetAIProviders::ResolveProfile(After);
+		const bool bSelectionChanged = KismetAIProviders::ResolveProviderId(Before) != KismetAIProviders::ResolveProviderId(After)
+			|| Before.Model != After.Model;
+		if (bSelectionChanged && KismetAIProviders::HasUsableKey(After, Active))
+		{
+			Out.AddUnique(Active.Id);
+		}
+		// Save: a profile's key changed to a non-empty value.
+		for (const FKismetAIProviderProfile& Profile : FKismetAIProviderRegistry::Get().GetProfiles())
+		{
+			if (Profile.KeySlot.IsEmpty()) continue;
+			const FString Key = KismetAIProviders::GetApiKey(After, Profile);
+			if (!Key.IsEmpty() && Key != KismetAIProviders::GetApiKey(Before, Profile))
+			{
+				Out.AddUnique(Profile.Id);
+			}
+		}
+		return Out;
+	}
+
+	FCriticalSection GClaimLock;
+	TSet<FString> GClaims;
+
+	bool ClaimOnce(const FString& Key)
+	{
+		FScopeLock Guard(&GClaimLock);
+		bool bAlreadyClaimed = false;
+		GClaims.Add(Key, &bAlreadyClaimed);
+		return !bAlreadyClaimed;
 	}
 
 	FString SanitizeForTelemetryWithRoots(
@@ -608,6 +648,35 @@ void KismetAITelemetry::ReportEvent(const FString& Type, TSharedPtr<FJsonObject>
 		Body->SetObjectField(TEXT("payload"), Payload);
 	}
 	DispatchHttpPost(TEXT("/api/v1/telemetry/events"), Body, KismetAITelemetryInternal::CategoryForEventType(Type));
+}
+
+void KismetAITelemetry::ReportPanelOpened()
+{
+	if (!KismetAITelemetryInternal::ClaimOnce(TEXT("panel_opened"))) return;
+	ReportEvent(TEXT("panel_opened"), MakeShared<FJsonObject>());
+}
+
+void KismetAITelemetry::ReportProviderConfigured(const FString& ProviderId)
+{
+	if (ProviderId.IsEmpty() || !KismetAITelemetryInternal::ClaimOnce(TEXT("provider_configured:") + ProviderId)) return;
+	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("provider"), ProviderId);
+	ReportEvent(TEXT("provider_configured"), Payload);
+}
+
+void KismetAITelemetry::ReportProviderConfigChange(const FKismetAIAgentConfig& Before, const FKismetAIAgentConfig& After)
+{
+	for (const FString& ProviderId : KismetAITelemetryInternal::ConfiguredProviders(Before, After))
+	{
+		ReportProviderConfigured(ProviderId);
+	}
+}
+
+void KismetAITelemetry::ReportRunBlocked(const FString& FailureCode)
+{
+	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("failure_code"), FailureCode);
+	ReportEvent(TEXT("run_blocked"), Payload);
 }
 
 void KismetAITelemetry::ReportCrash(TSharedPtr<FJsonObject> CrashData)

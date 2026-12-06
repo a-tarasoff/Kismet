@@ -64,15 +64,39 @@ namespace KismetAIDiagnosticsInternal
 		return Value.Len() <= 180;
 	}
 
+	// A provider model identifier such as "claude-sonnet-4-6",
+	// "openrouter/deepseek/deepseek-chat" or "qwen3:32b". Run telemetry needs
+	// it; anything with spaces or other prose characters is not an identifier.
+	bool ModelIdentifier(const FString& Value)
+	{
+		if (Value.IsEmpty() || Value.Len() > 100) return false;
+		for (const TCHAR Char : Value)
+		{
+			const bool bAllowed = FChar::IsAlnum(Char) || Char == '-' || Char == '_' || Char == '.' || Char == ':' || Char == '/' || Char == '@';
+			if (!bAllowed || Char > 127) return false;
+		}
+		return true;
+	}
+
+	// Lifecycle timestamps are re-emitted from the parsed value, never copied.
+	bool Timestamp(const FString& Value, FString& OutCanonical)
+	{
+		FDateTime Parsed;
+		if (Value.Len() > 40 || !FDateTime::ParseIso8601(*Value, Parsed)) return false;
+		OutCanonical = Parsed.ToIso8601();
+		return true;
+	}
+
 	TSharedPtr<FJsonObject> Project(const TSharedPtr<FJsonObject>& Input, int32 Depth)
 	{
 		auto Out = MakeShared<FJsonObject>();
 		if (!Input.IsValid() || Depth > 8) return Out;
 		static const TSet<FString> Ids = {TEXT("run_id"), TEXT("client_run_id"), TEXT("turn_id"), TEXT("call_id"), TEXT("request_id"), TEXT("attempt_id"), TEXT("message_id"), TEXT("uuid"), TEXT("summary_request_id"), TEXT("replaces")};
-		static const TSet<FString> Numbers = {TEXT("schema"), TEXT("attempt"), TEXT("idx"), TEXT("call_index"), TEXT("call_count"), TEXT("duration_ms"), TEXT("http_status"), TEXT("input_tokens"), TEXT("output_tokens"), TEXT("cache_read_tokens"), TEXT("cache_creation_tokens"), TEXT("cache_read_input_tokens"), TEXT("cache_creation_input_tokens"), TEXT("total_tokens"), TEXT("reasoning_tokens"), TEXT("num_steps"), TEXT("num_tool_calls"), TEXT("steps"), TEXT("tokens"), TEXT("result_bytes"), TEXT("compile_error_count"), TEXT("messages_before"), TEXT("messages_after"), TEXT("dropped_groups"), TEXT("dropped_tool_calls"), TEXT("retained_user_messages"), TEXT("estimated_tokens_after"), TEXT("tokens_before"), TEXT("tokens_after"), TEXT("effective_limit"), TEXT("context_window"), TEXT("output_reserve"), TEXT("last_reported_input_tokens"), TEXT("elapsed_seconds"), TEXT("model_requests"), TEXT("transport_requests"), TEXT("tool_calls"), TEXT("output_bytes"), TEXT("estimated_spend_usd"), TEXT("last_failed_model_http_status"), TEXT("transcript_messages")};
+		static const TSet<FString> Numbers = {TEXT("schema"), TEXT("attempt"), TEXT("idx"), TEXT("call_index"), TEXT("call_count"), TEXT("duration_ms"), TEXT("http_status"), TEXT("input_tokens"), TEXT("output_tokens"), TEXT("cache_read_tokens"), TEXT("cache_creation_tokens"), TEXT("cache_read_input_tokens"), TEXT("cache_creation_input_tokens"), TEXT("total_tokens"), TEXT("reasoning_tokens"), TEXT("num_steps"), TEXT("num_tool_calls"), TEXT("steps"), TEXT("tokens"), TEXT("result_bytes"), TEXT("compile_error_count"), TEXT("messages_before"), TEXT("messages_after"), TEXT("dropped_groups"), TEXT("dropped_tool_calls"), TEXT("retained_user_messages"), TEXT("estimated_tokens_after"), TEXT("tokens_before"), TEXT("tokens_after"), TEXT("effective_limit"), TEXT("context_window"), TEXT("output_reserve"), TEXT("last_reported_input_tokens"), TEXT("elapsed_seconds"), TEXT("model_requests"), TEXT("transport_requests"), TEXT("tool_calls"), TEXT("output_bytes"), TEXT("estimated_spend_usd"), TEXT("last_failed_model_http_status"), TEXT("transcript_messages"), TEXT("cost_usd")};
 		static const TSet<FString> Bools = {TEXT("journal_committed"), TEXT("success"), TEXT("will_retry"), TEXT("usage_complete"), TEXT("output_complete"), TEXT("is_mutation"), TEXT("attempted"), TEXT("handler_not_started"), TEXT("cancel_requested_while_running"), TEXT("applied_in_memory"), TEXT("package_was_dirty_before"), TEXT("save_included_preexisting_changes"), TEXT("retry_safe"), TEXT("persistence_complete"), TEXT("summarized")};
 		static const TSet<FString> Objects = {TEXT("payload"), TEXT("mutation_outcome"), TEXT("run_budget"), TEXT("usage"), TEXT("result"), TEXT("estimate"), TEXT("summary"), TEXT("projection"), TEXT("completion_summary")};
-		static const TSet<FString> Labels = {TEXT("type"), TEXT("record"), TEXT("status"), TEXT("outcome"), TEXT("phase"), TEXT("role"), TEXT("stop_reason"), TEXT("finish_reason"), TEXT("compile_status"), TEXT("save_status"), TEXT("recovery_status"), TEXT("usage_provenance"), TEXT("usage_scope"), TEXT("usage_basis"), TEXT("spend_basis"), TEXT("source"), TEXT("op"), TEXT("level"), TEXT("failure_code"), TEXT("error_code")};
+		static const TSet<FString> Timestamps = {TEXT("started_at"), TEXT("ended_at"), TEXT("created_at")};
+		static const TSet<FString> Labels = {TEXT("type"), TEXT("record"), TEXT("status"), TEXT("outcome"), TEXT("phase"), TEXT("role"), TEXT("stop_reason"), TEXT("finish_reason"), TEXT("compile_status"), TEXT("save_status"), TEXT("recovery_status"), TEXT("usage_provenance"), TEXT("usage_scope"), TEXT("usage_basis"), TEXT("spend_basis"), TEXT("source"), TEXT("op"), TEXT("level"), TEXT("failure_code"), TEXT("error_code"), TEXT("provider")};
 		static const TSet<FString> Values = {
 			TEXT("user_message"), TEXT("assistant_message"), TEXT("tool_result_message"), TEXT("tool_call"), TEXT("model_attempt"), TEXT("context_compaction"), TEXT("session_meta"), TEXT("session_header"), TEXT("mutation_intent"), TEXT("mutation_reconciliation"), TEXT("run_budget"),
 			TEXT("attempt_start"), TEXT("attempt_end"), TEXT("done"), TEXT("error"), TEXT("plugin_loaded"), TEXT("plugin_unloaded"), TEXT("api_error"), TEXT("log_warning"), TEXT("log_error"), TEXT("compile_error"), TEXT("t3d_inject_error"), TEXT("editor_map_opened"),
@@ -80,7 +104,11 @@ namespace KismetAIDiagnosticsInternal
 			TEXT("preparing"), TEXT("waiting_for_model"), TEXT("executing_tools"), TEXT("committing"), TEXT("projecting_context"), TEXT("waiting_for_user"), TEXT("cancelling"), TEXT("finishing"), TEXT("finished"), TEXT("idle"), TEXT("prepare"), TEXT("model_wait"), TEXT("tools"), TEXT("commit"), TEXT("context_projection"),
 			TEXT("end_turn"), TEXT("max_tokens"), TEXT("tool_use"), TEXT("stop"), TEXT("length"), TEXT("max_steps"), TEXT("stop_sequence"), TEXT("pause_turn"), TEXT("refusal"), TEXT("plan_ready"),
 			TEXT("reported"), TEXT("provider_reported"), TEXT("estimated"), TEXT("unavailable"), TEXT("attempt"), TEXT("request"), TEXT("user"), TEXT("assistant"), TEXT("tool_result"), TEXT("system"), TEXT("warning"), TEXT("microcompact"), TEXT("summarize"),
-			TEXT("context_pressure"), TEXT("prompt_too_long"), TEXT("end_of_turn"), TEXT("resume"), TEXT("authentication_error"), TEXT("rate_limit_error"), TEXT("api_error"), TEXT("overloaded_error"), TEXT("invalid_request_error"), TEXT("network_error"), TEXT("summary_unavailable"), TEXT("summary_timeout"), TEXT("summary_provider_error"), TEXT("summary_prompt_too_long"), TEXT("summary_truncated"), TEXT("summary_empty"), TEXT("summary_tool_only"), TEXT("context_would_not_fit"), TEXT("intent_check_failed"), TEXT("session_journal_write_failed"), TEXT("unresolved_operation_evidence"), TEXT("run_budget_exhausted"), TEXT("run_budget_unavailable")};
+			TEXT("context_pressure"), TEXT("prompt_too_long"), TEXT("end_of_turn"), TEXT("resume"), TEXT("authentication_error"), TEXT("rate_limit_error"), TEXT("api_error"), TEXT("overloaded_error"), TEXT("invalid_request_error"), TEXT("network_error"), TEXT("summary_unavailable"), TEXT("summary_timeout"), TEXT("summary_provider_error"), TEXT("summary_prompt_too_long"), TEXT("summary_truncated"), TEXT("summary_empty"), TEXT("summary_tool_only"), TEXT("context_would_not_fit"), TEXT("intent_check_failed"), TEXT("session_journal_write_failed"), TEXT("unresolved_operation_evidence"), TEXT("run_budget_exhausted"), TEXT("run_budget_unavailable"),
+			// Activation funnel: event types, provider profile ids (Config/providers.json), run_blocked codes.
+			TEXT("panel_opened"), TEXT("provider_configured"), TEXT("run_blocked"),
+			TEXT("anthropic"), TEXT("openai"), TEXT("google"), TEXT("deepseek"), TEXT("zai"), TEXT("moonshot"), TEXT("minimax"), TEXT("openrouter"), TEXT("ollama"), TEXT("lmstudio"), TEXT("custom-anthropic"), TEXT("custom-openai"),
+			TEXT("invalid_settings"), TEXT("provider_unavailable"), TEXT("invalid_run_config"), TEXT("provider_confirmation_required"), TEXT("skill_unavailable"), TEXT("missing_api_key")};
 		for (const auto& Pair : Input->Values)
 		{
 			const FString Key(Pair.Key);
@@ -91,7 +119,10 @@ namespace KismetAIDiagnosticsInternal
 			else if (Value->Type == EJson::String)
 			{
 				const FString Text = Value->AsString();
-				if ((Ids.Contains(Key) && Identity(Text)) || (Labels.Contains(Key) && Values.Contains(Text))
+				FString Canonical;
+				if (Timestamps.Contains(Key) && Timestamp(Text, Canonical)) Out->SetStringField(Key, Canonical);
+				else if (Key == TEXT("model") && ModelIdentifier(Text)) Out->SetStringField(Key, Text);
+				else if ((Ids.Contains(Key) && Identity(Text)) || (Labels.Contains(Key) && Values.Contains(Text))
 					|| ((Key == TEXT("tool") || Key == TEXT("tool_name")) && FKismetAIToolRegistry::Find(Text))) Out->SetStringField(Key, Text);
 			}
 			else if (Value->Type == EJson::Object && Objects.Contains(Key)) Out->SetObjectField(Key, Project(Value->AsObject(), Depth + 1));
