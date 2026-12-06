@@ -127,6 +127,26 @@ public:
 	UFUNCTION()
 	void AcceptTelemetryConsent();
 
+	// --- Bottom nudge card (email opt-in, Discord / GitHub) ---
+
+	/** Returns JSON for the nudge cards: {signedIn, marketingKnown,
+	 *  marketingOptedIn, marketingDismissed, completedRuns, enjoy, github,
+	 *  discord}. The last four are local per-user values stored in
+	 *  <ConfigDir>/nudges.json. */
+	UFUNCTION()
+	FString GetNudgeState();
+
+	/** Records the email opt-in choice ("opt_in", "opt_out" or "dismiss")
+	 *  server-side. Pushes window.onMarketingPreferenceResult(ok) to JS. */
+	UFUNCTION()
+	void SetMarketingPreference(const FString& Action);
+
+	/** Stores a local nudge value. Accepted keys: "completedRuns" (a count),
+	 *  and "enjoy", "github", "discord" ("dismissed", "yes"/"no" for enjoy, or
+	 *  an ISO snooze-until time). Other keys are ignored. */
+	UFUNCTION()
+	void SetNudgeValue(const FString& Key, const FString& Value);
+
 	/** True if a key is set for the active model's provider (env var or keystore). */
 	UFUNCTION()
 	bool HasApiKey();
