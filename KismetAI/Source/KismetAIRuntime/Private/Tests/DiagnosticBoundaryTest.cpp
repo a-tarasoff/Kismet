@@ -460,3 +460,59 @@ bool FDiagnostics_FIFOIsNonblocking::RunTest(const FString& Parameters)
 	return true;
 }
 #endif
+
+// Run telemetry (runs/start, runs/end) goes through SafeProjection before it
+// leaves the machine. The backend needs the model and lifecycle timestamps;
+// prompts, paths and free text must still be dropped.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDiagnostics_RunTelemetryFields,
+	"KismetAI.Diagnostics.RunTelemetryFields", KismetAIDiagnosticBoundaryTest::Flags)
+bool FDiagnostics_RunTelemetryFields::RunTest(const FString& Parameters)
+{
+	const FString RunId = FGuid::NewGuid().ToString(EGuidFormats::DigitsWithHyphens).ToLower();
+	auto Start = MakeShared<FJsonObject>();
+	Start->SetStringField(TEXT("client_run_id"), RunId);
+	Start->SetStringField(TEXT("started_at"), TEXT("2026-12-05T21:16:56.686Z"));
+	Start->SetStringField(TEXT("model"), TEXT("claude-sonnet-4-6"));
+	Start->SetStringField(TEXT("initial_prompt"), TEXT("DIAGNOSTIC_PRIVATE_PROMPT"));
+	Start->SetStringField(TEXT("blueprint_path"), TEXT("/Game/DIAGNOSTIC_PRIVATE_ASSET"));
+	const auto ProjectedStart = KismetAIDiagnostics::SafeProjection(Start);
+	TestEqual(TEXT("run id kept"), ProjectedStart->GetStringField(TEXT("client_run_id")), RunId);
+	TestEqual(TEXT("model kept"), ProjectedStart->GetStringField(TEXT("model")), FString(TEXT("claude-sonnet-4-6")));
+	FDateTime StartedAt;
+	TestTrue(TEXT("started_at kept as a parseable timestamp"), FDateTime::ParseIso8601(*ProjectedStart->GetStringField(TEXT("started_at")), StartedAt));
+	TestEqual(TEXT("started_at keeps its value"), StartedAt, FDateTime(2026, 12, 5, 21, 16, 56, 686));
+	TestFalse(TEXT("prompt dropped"), ProjectedStart->HasField(TEXT("initial_prompt")));
+	TestFalse(TEXT("asset path dropped"), ProjectedStart->HasField(TEXT("blueprint_path")));
+
+	auto End = MakeShared<FJsonObject>();
+	End->SetStringField(TEXT("client_run_id"), RunId);
+	End->SetStringField(TEXT("ended_at"), FDateTime(2026, 12, 5, 21, 18, 0).ToIso8601());
+	End->SetStringField(TEXT("status"), TEXT("completed"));
+	End->SetNumberField(TEXT("cost_usd"), 0.042);
+	End->SetStringField(TEXT("error_message"), TEXT("DIAGNOSTIC_PRIVATE_ERROR"));
+	const auto ProjectedEnd = KismetAIDiagnostics::SafeProjection(End);
+	TestTrue(TEXT("ended_at kept"), ProjectedEnd->HasField(TEXT("ended_at")));
+	TestEqual(TEXT("status kept"), ProjectedEnd->GetStringField(TEXT("status")), FString(TEXT("completed")));
+	TestEqual(TEXT("cost kept"), ProjectedEnd->GetNumberField(TEXT("cost_usd")), 0.042);
+	TestFalse(TEXT("free-text error dropped"), ProjectedEnd->HasField(TEXT("error_message")));
+
+	for (const TCHAR* Model : { TEXT("openrouter/deepseek/deepseek-chat"), TEXT("qwen3:32b"), TEXT("gpt-5.5-codex") })
+	{
+		auto Body = MakeShared<FJsonObject>();
+		Body->SetStringField(TEXT("model"), Model);
+		TestEqual(FString::Printf(TEXT("model identifier %s kept"), Model), KismetAIDiagnostics::SafeProjection(Body)->GetStringField(TEXT("model")), FString(Model));
+	}
+	for (const TCHAR* Hostile : { TEXT("DIAGNOSTIC private prompt text"), TEXT("model\nDIAGNOSTIC"), TEXT(""), TEXT("modèle") })
+	{
+		auto Body = MakeShared<FJsonObject>();
+		Body->SetStringField(TEXT("model"), Hostile);
+		Body->SetStringField(TEXT("started_at"), Hostile);
+		const auto Projected = KismetAIDiagnostics::SafeProjection(Body);
+		TestFalse(TEXT("non-identifier model dropped"), Projected->HasField(TEXT("model")));
+		TestFalse(TEXT("non-timestamp started_at dropped"), Projected->HasField(TEXT("started_at")));
+	}
+	auto Long = MakeShared<FJsonObject>();
+	Long->SetStringField(TEXT("model"), FString::ChrN(101, 'a'));
+	TestFalse(TEXT("overlong model dropped"), KismetAIDiagnostics::SafeProjection(Long)->HasField(TEXT("model")));
+	return true;
+}
