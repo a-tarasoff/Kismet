@@ -5,12 +5,18 @@ from pathlib import Path
 import re
 import time
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 from release_gate import ENGINES, PLATFORMS, archive_key, validate_version
 
 
 INSTALLER_PATH = '/api/v1/releases/latest'
+# The download page may link through this first-party route, which redirects
+# to the archive. Such links are checked by resolving the redirect.
+DOWNLOAD_ROUTE = '/api/v1/download?'
+# Contains 'bot' so the site's analytics do not count these requests.
+USER_AGENT = 'Kismet release verification bot'
 POLL_INTERVAL = 15
 
 
@@ -53,7 +59,7 @@ class DownloadPage(HTMLParser):
             self._button_text = []
         elif tag == 'a' and self._latest_depth is not None:
             href = attributes.get('href') or ''
-            if href.endswith('.zip'):
+            if href.endswith('.zip') or href.startswith(DOWNLOAD_ROUTE):
                 self._archive_url = href
                 self._archive_depth = self._div_depth
                 self.archives[href] = None
@@ -125,7 +131,7 @@ def verify_json_manifest(body, version, archives):
         raise ValueError(f'{surface} has unexpected variants {sorted(unexpected)}')
 
 
-def verify_download_page(body, version, archives):
+def verify_download_page(body, version, archives, resolve=None):
     page = DownloadPage()
     page.feed(body)
     page.close()
@@ -133,19 +139,33 @@ def verify_download_page(body, version, archives):
         actual = ', '.join(f'v{value}' for value in page.versions) or 'no visible latest release'
         raise ValueError(f'Download page: expected latest release v{version}, got {actual}')
 
+    links = {}
+    for href, sha256 in page.archives.items():
+        if href.startswith(DOWNLOAD_ROUTE):
+            if resolve is None:
+                raise ValueError(f'Download page link {href} needs redirect resolution')
+            url = resolve(href)
+            if not url:
+                raise ValueError(f'Download page link {href} does not redirect to an archive')
+        else:
+            url = href
+        if url in links:
+            raise ValueError(f'Download page links to {url} more than once')
+        links[url] = sha256
+
     for variant, archive in archives.items():
         url = archive['url']
-        if url not in page.archives:
+        if url not in links:
             raise ValueError(f'Download page {" ".join(variant)} is missing archive URL {url}')
-        verify_fields('Download page', variant, {'sha256': archive['sha256']}, {'sha256': page.archives[url]})
-    unexpected = page.archives.keys() - {archive['url'] for archive in archives.values()}
+        verify_fields('Download page', variant, {'sha256': archive['sha256']}, {'sha256': links[url]})
+    unexpected = links.keys() - {archive['url'] for archive in archives.values()}
     if unexpected:
         raise ValueError(f'Download page has unexpected archive URLs {sorted(unexpected)}')
 
 
-def verify_release(version, archives, fetch):
+def verify_release(version, archives, fetch, resolve=None):
     verify_json_manifest(fetch(INSTALLER_PATH), version, archives)
-    verify_download_page(fetch('/download'), version, archives)
+    verify_download_page(fetch('/download'), version, archives, resolve)
     for (engine, platform), archive in archives.items():
         query = urlencode({'format': 'text', 'channel': 'stable', 'engine': engine, 'platform': platform})
         lines = fetch(f'{INSTALLER_PATH}?{query}').splitlines()
@@ -180,17 +200,36 @@ def main():
     parser.add_argument('--site-url', default='https://kismetai.io')
     args = parser.parse_args()
 
+    def request(path):
+        return Request(args.site_url.rstrip('/') + path, headers={'User-Agent': USER_AGENT})
+
     def fetch(path):
-        request = Request(args.site_url.rstrip('/') + path, headers={'User-Agent': 'Kismet release verification'})
         try:
-            with urlopen(request, timeout=10) as response:
+            with urlopen(request(path), timeout=10) as response:
                 return response.read().decode('utf-8')
+        except OSError as error:
+            raise OSError(f'{path}: {error}') from error
+
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    no_redirect = build_opener(NoRedirect)
+
+    def resolve(path):
+        try:
+            no_redirect.open(request(path), timeout=10).close()
+            return None
+        except HTTPError as error:
+            if error.code in (301, 302, 303, 307, 308):
+                return error.headers.get('Location')
+            raise OSError(f'{path}: {error}') from error
         except OSError as error:
             raise OSError(f'{path}: {error}') from error
 
     try:
         version, archives = expected_archives(json.loads(args.receipt.read_text()), args.releases_base_url)
-        wait_for_release(lambda: verify_release(version, archives, fetch))
+        wait_for_release(lambda: verify_release(version, archives, fetch, resolve))
     except (ValueError, OSError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
     print(f'Verified public release v{version}: download page and installer manifests match all {len(archives)} builds')
