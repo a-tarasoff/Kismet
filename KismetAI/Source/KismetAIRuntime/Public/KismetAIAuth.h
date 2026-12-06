@@ -89,6 +89,21 @@ namespace KismetAIAuth
 	using FConsentCallback = TFunction<void(bool /*bOk*/)>;
 	KISMETAIRUNTIME_API void AcceptTelemetryConsent(FConsentCallback OnComplete);
 
+	// Email opt-in (product updates), mirrored from the "marketing" object of
+	// GET /auth/plugin/me. Unknown until the first successful /me; an older
+	// server that does not send the object leaves it unknown, and the UI must
+	// not offer the opt-in card on an unknown state.
+	KISMETAIRUNTIME_API bool IsMarketingStateKnown();
+	KISMETAIRUNTIME_API bool IsMarketingOptedIn();
+	KISMETAIRUNTIME_API bool IsMarketingPromptDismissed();
+
+	// POST /auth/plugin/marketing with {"action": Action}, where Action is
+	// "opt_in", "opt_out" or "dismiss". Requires a local session bearer.
+	// OnComplete(true) on a 2xx, after updating the local mirror; otherwise
+	// OnComplete(false). An unknown action fails without an HTTP call.
+	// Fires on the game thread.
+	KISMETAIRUNTIME_API void SetMarketingPreference(const FString& Action, FConsentCallback OnComplete);
+
 	// Result of POST /auth/plugin/start.
 	struct FStartResult
 	{

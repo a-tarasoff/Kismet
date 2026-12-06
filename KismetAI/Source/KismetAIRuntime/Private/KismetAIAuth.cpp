@@ -18,12 +18,30 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 
+#include <atomic>
+
 #if PLATFORM_MAC || PLATFORM_LINUX
 #include <sys/stat.h>
 #include <errno.h>
 #endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogKismetAIAuth, Log, All);
+
+namespace
+{
+	// Email opt-in mirror (see KismetAIAuth::IsMarketingStateKnown). Written
+	// from HTTP completion threads, read on the game thread.
+	std::atomic<bool> GMarketingKnown{false};
+	std::atomic<bool> GMarketingOptedIn{false};
+	std::atomic<bool> GMarketingDismissed{false};
+
+	void UpdateMarketingState(bool bOptedIn, bool bDismissed)
+	{
+		GMarketingOptedIn = bOptedIn;
+		GMarketingDismissed = bDismissed;
+		GMarketingKnown = true;
+	}
+}
 
 namespace
 {
@@ -268,6 +286,11 @@ bool KismetAIAuth::SaveSession(const FKismetAIAuthSession& Session)
 
 bool KismetAIAuth::ClearSession()
 {
+	// The opt-in state belongs to the signed-in account.
+	GMarketingKnown = false;
+	GMarketingOptedIn = false;
+	GMarketingDismissed = false;
+
 	const FString Path = CredentialsPath();
 	if (!IFileManager::Get().FileExists(*Path))
 	{
@@ -391,6 +414,18 @@ void KismetAIAuth::ValidateSession(FValidateCallback OnComplete)
 			}
 			KismetAITelemetry::UpdatePrefs(bRuns, bToolCalls, bErrors, bCrashes);
 
+			// Email opt-in state. Only a server that sends the object makes the
+			// state known; otherwise the opt-in card stays hidden.
+			const TSharedPtr<FJsonObject>* MarketingObj = nullptr;
+			if (Root->TryGetObjectField(TEXT("marketing"), MarketingObj) && MarketingObj && MarketingObj->IsValid())
+			{
+				bool bOptedIn = false;
+				bool bDismissed = false;
+				(*MarketingObj)->TryGetBoolField(TEXT("opted_in"), bOptedIn);
+				(*MarketingObj)->TryGetBoolField(TEXT("prompt_dismissed"), bDismissed);
+				UpdateMarketingState(bOptedIn, bDismissed);
+			}
+
 			RunOnGameThread([OnComplete, Refreshed]() { OnComplete(EValidateResult::Valid, Refreshed); });
 		});
 
@@ -444,6 +479,76 @@ void KismetAIAuth::AcceptTelemetryConsent(FConsentCallback OnComplete)
 					TEXT("AcceptTelemetryConsent: failed (net_ok=%d http=%d)"), bNetOk ? 1 : 0, HttpCode);
 			}
 
+			RunOnGameThread([OnComplete, bSuccess]() { OnComplete(bSuccess); });
+		});
+
+	Req->ProcessRequest();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Email opt-in — POST /auth/plugin/marketing
+// ─────────────────────────────────────────────────────────────────────────────
+
+bool KismetAIAuth::IsMarketingStateKnown()
+{
+	return GMarketingKnown;
+}
+
+bool KismetAIAuth::IsMarketingOptedIn()
+{
+	return GMarketingOptedIn;
+}
+
+bool KismetAIAuth::IsMarketingPromptDismissed()
+{
+	return GMarketingDismissed;
+}
+
+void KismetAIAuth::SetMarketingPreference(const FString& Action, FConsentCallback OnComplete)
+{
+	if (Action != TEXT("opt_in") && Action != TEXT("opt_out") && Action != TEXT("dismiss"))
+	{
+		OnComplete(false);
+		return;
+	}
+
+	FKismetAIAuthSession Session;
+	if (!LoadSession(Session) || Session.Token.IsEmpty())
+	{
+		OnComplete(false);
+		return;
+	}
+
+	const TSharedRef<FJsonObject> Body = MakeShared<FJsonObject>();
+	Body->SetStringField(TEXT("action"), Action);
+	FString BodyText;
+	const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&BodyText);
+	FJsonSerializer::Serialize(Body, Writer);
+
+	const TSharedRef<IHttpRequest> Req = FHttpModule::Get().CreateRequest();
+	Req->SetVerb(TEXT("POST"));
+	Req->SetURL(JoinUrl(GetBackendUrl(), TEXT("/auth/plugin/marketing")));
+	Req->SetHeader(TEXT("Authorization"), FString::Printf(TEXT("Bearer %s"), *Session.Token));
+	Req->SetHeader(TEXT("Accept"), TEXT("application/json"));
+	Req->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
+	Req->SetContentAsString(BodyText);
+	ApplyVercelBypass(Req);
+
+	Req->OnProcessRequestComplete().BindLambda(
+		[OnComplete = MoveTemp(OnComplete), Action](FHttpRequestPtr, FHttpResponsePtr Resp, bool bNetOk)
+		{
+			const int32 HttpCode = (bNetOk && Resp.IsValid()) ? Resp->GetResponseCode() : 0;
+			const bool bSuccess = (HttpCode >= 200 && HttpCode < 300);
+			if (bSuccess)
+			{
+				// Every action settles the prompt; only opt_in grants consent.
+				UpdateMarketingState(Action == TEXT("opt_in"), true);
+			}
+			else
+			{
+				UE_LOG(LogKismetAIAuth, Warning,
+					TEXT("SetMarketingPreference: failed (net_ok=%d http=%d)"), bNetOk ? 1 : 0, HttpCode);
+			}
 			RunOnGameThread([OnComplete, bSuccess]() { OnComplete(bSuccess); });
 		});
 

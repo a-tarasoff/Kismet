@@ -10,6 +10,7 @@
 #include "KismetAIAgent.h"
 #include "KismetAIAuth.h"
 #include "KismetAITelemetry.h"
+#include "KismetAIPaths.h"
 #include "KismetAIKeyStore.h"
 #include "KismetAILLMProvider.h"
 #include "KismetAIProviderProfile.h"
@@ -350,6 +351,100 @@ void UKismetAIBridge::AcceptTelemetryConsent()
 			TEXT("window.onTelemetryConsentResult && window.onTelemetryConsentResult(%s)"),
 			bOk ? TEXT("true") : TEXT("false")));
 	});
+}
+
+// ─── Bottom nudge card ───────────────────────────────────────────────────────
+// Local values live in <ConfigDir>/nudges.json (per user, shared by every
+// project), so "Don't show again" survives editor restarts and project switches.
+
+namespace
+{
+	// Per-card local state: "dismissed", an ISO snooze-until time, or for
+	// "enjoy" the answer ("yes" / "no").
+	const TCHAR* const NudgeCards[] = { TEXT("enjoy"), TEXT("github"), TEXT("discord") };
+
+	FString NudgeFilePath()
+	{
+		return KismetAIPaths::GetConfigDir() / TEXT("nudges.json");
+	}
+
+	TSharedRef<FJsonObject> LoadNudgeValues()
+	{
+		FString Text;
+		TSharedPtr<FJsonObject> Obj;
+		if (FFileHelper::LoadFileToString(Text, *NudgeFilePath()))
+		{
+			const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Text);
+			FJsonSerializer::Deserialize(Reader, Obj);
+		}
+		return Obj.IsValid() ? Obj.ToSharedRef() : MakeShared<FJsonObject>();
+	}
+
+	FString ToJsonString(const TSharedRef<FJsonObject>& Obj)
+	{
+		FString Out;
+		const TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> Writer =
+			TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Out);
+		FJsonSerializer::Serialize(Obj, Writer);
+		return Out;
+	}
+}
+
+FString UKismetAIBridge::GetNudgeState()
+{
+	FKismetAIAuthSession Session;
+	const bool bSignedIn = KismetAIAuth::LoadSession(Session);
+	const TSharedRef<FJsonObject> Local = LoadNudgeValues();
+
+	FString CompletedRuns;
+	Local->TryGetStringField(TEXT("completedRuns"), CompletedRuns);
+
+	const TSharedRef<FJsonObject> State = MakeShared<FJsonObject>();
+	State->SetBoolField(TEXT("signedIn"), bSignedIn);
+	State->SetBoolField(TEXT("marketingKnown"), bSignedIn && KismetAIAuth::IsMarketingStateKnown());
+	State->SetBoolField(TEXT("marketingOptedIn"), KismetAIAuth::IsMarketingOptedIn());
+	State->SetBoolField(TEXT("marketingDismissed"), KismetAIAuth::IsMarketingPromptDismissed());
+	State->SetNumberField(TEXT("completedRuns"), FCString::Atoi(*CompletedRuns));
+	for (const TCHAR* Card : NudgeCards)
+	{
+		FString Value;
+		Local->TryGetStringField(Card, Value);
+		State->SetStringField(Card, Value);
+	}
+	return ToJsonString(State);
+}
+
+void UKismetAIBridge::SetMarketingPreference(const FString& Action)
+{
+	TWeakPtr<SKismetAIPanel> WeakPanel = OwnerPanel;
+	KismetAIAuth::SetMarketingPreference(Action, [WeakPanel](bool bOk)
+	{
+		TSharedPtr<SKismetAIPanel> Panel = WeakPanel.Pin();
+		if (!Panel.IsValid()) return;
+		Panel->ExecuteJavascriptSafe(FString::Printf(
+			TEXT("window.onMarketingPreferenceResult && window.onMarketingPreferenceResult(%s)"),
+			bOk ? TEXT("true") : TEXT("false")));
+	});
+}
+
+void UKismetAIBridge::SetNudgeValue(const FString& Key, const FString& Value)
+{
+	bool bKnownKey = (Key == TEXT("completedRuns"));
+	for (const TCHAR* Card : NudgeCards)
+	{
+		bKnownKey |= (Key == Card);
+	}
+	if (!bKnownKey)
+	{
+		return;
+	}
+	if (Value.Len() > 64)
+	{
+		return;
+	}
+	const TSharedRef<FJsonObject> Local = LoadNudgeValues();
+	Local->SetStringField(Key, Value);
+	FFileHelper::SaveStringToFile(ToJsonString(Local), *NudgeFilePath());
 }
 
 // API-key entry is unified across providers: it targets whichever provider the
