@@ -39,21 +39,33 @@ bool KismetAIRunSetup::RequiresProviderConfirmation(const FJsonObject& Settings)
 	return false;
 }
 
-bool KismetAIRunSetup::Prepare(FKismetAIAgentConfig& Config, FString& Error)
+bool KismetAIRunSetup::Prepare(FKismetAIAgentConfig& Config, FString& Error, FString* OutFailureCode)
 {
-	if (!FModelCallRequest::ValidatePolicy(FModelCallRequest::SnapshotConfig(Config), Error)) return false;
+	auto Refuse = [OutFailureCode](const TCHAR* Code)
+	{
+		if (OutFailureCode) *OutFailureCode = Code;
+		return false;
+	};
+	const FKismetAIAgentConfig Snapshot = FModelCallRequest::SnapshotConfig(Config);
+	if (!FModelCallRequest::ValidatePolicy(Snapshot, Error))
+	{
+		FString SelectionError;
+		if (!Snapshot.RunPolicyError.IsEmpty()) return Refuse(TEXT("invalid_settings"));
+		if (!KismetAIProviders::ValidateSelection(Snapshot, SelectionError)) return Refuse(TEXT("provider_unavailable"));
+		return Refuse(TEXT("invalid_run_config"));
+	}
 	Config.bSkillRestricted = false;
 	Config.SkillInstructions.Empty();
 	Config.SkillTools.Empty();
 	if (Config.bProviderConfirmationRequired)
 	{
 		Error = TEXT("Kismet-hosted inference has been retired. Open Skills & marketplace, review Provider settings, then choose Use my provider to enable your own provider connection and its charges.");
-		return false;
+		return Refuse(TEXT("provider_confirmation_required"));
 	}
 	if (!Config.SelectedSkill.IsEmpty())
 	{
 		FKismetAISkill Skill;
-		if (!KismetAISkills::Load(KismetAISkills::DefaultRoot(), Config.SelectedSkill, Skill, Error)) return false;
+		if (!KismetAISkills::Load(KismetAISkills::DefaultRoot(), Config.SelectedSkill, Skill, Error)) return Refuse(TEXT("skill_unavailable"));
 		Config.bSkillRestricted = true;
 		Config.SkillTools = Skill.RequiredTools;
 		Config.SkillInstructions = Skill.Instructions;

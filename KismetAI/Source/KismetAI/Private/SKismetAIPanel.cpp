@@ -45,6 +45,8 @@ DEFINE_LOG_CATEGORY_STATIC(LogKismetAIPanel, Log, All);
 
 void SKismetAIPanel::Construct(const FArguments& InArgs)
 {
+	// Both tab spawners build the panel here; the event fires once per editor session.
+	KismetAITelemetry::ReportPanelOpened();
 
 	// Check CEF availability. Note: IWebBrowserModule::IsAvailable() only returns true
 	// if the module is already loaded — it does not trigger a load. On some platforms
