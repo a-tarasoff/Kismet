@@ -148,7 +148,8 @@ public:
 	// InProcess because only in-editor code can call them directly.
 	KISMETAI_API bool ServeToolRoute(const TCHAR* ToolName, const TCHAR* Mode, const FKismetAICallerContext& Caller,
 		const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete);
-	void SetAgentConfig(const FKismetAIAgentConfig& InConfig) { AgentConfig = InConfig; }
+	// Every provider, model and key change lands here; reports provider_configured.
+	void SetAgentConfig(const FKismetAIAgentConfig& InConfig);
 
 	// Settings persistence
 	void SaveSettings();

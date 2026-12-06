@@ -3,6 +3,10 @@
 
 #include "KismetAITelemetryInternal.h"
 #include "KismetAITelemetry.h"
+#include "KismetAIAgent.h"
+#include "KismetAIDiagnostics.h"
+#include "KismetAIProviderProfile.h"
+#include "Dom/JsonObject.h"
 #include "Misc/AutomationTest.h"
 
 constexpr auto KismetAITelemetryTestFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
@@ -40,6 +44,13 @@ bool FTelemetry_CategoryForEventType::RunTest(const FString& Parameters)
 		(uint8)CategoryForEventType(TEXT("plugin_loaded")), (uint8)ECategory::Always);
 	TestEqual(TEXT("plugin_unloaded routes to Always"),
 		(uint8)CategoryForEventType(TEXT("plugin_unloaded")), (uint8)ECategory::Always);
+
+	// Activation funnel events are usage telemetry: consent-gated, never Always.
+	for (const TCHAR* Type : { TEXT("panel_opened"), TEXT("provider_configured"), TEXT("run_blocked") })
+	{
+		TestEqual(FString::Printf(TEXT("%s routes to Runs"), Type),
+			(uint8)CategoryForEventType(Type), (uint8)ECategory::Runs);
+	}
 
 	// Unknown event types fall through to Always. Server-side categoryFor()
 	// does the same — both sides default to letting unknown events through.
@@ -313,5 +324,123 @@ bool FTelemetry_Secrets::RunTest(const FString& Parameters)
 		const FString Safe = KismetAITelemetryInternal::SanitizeForTelemetryWithRoots(Input, FString(), FString());
 		TestFalse(TEXT("credentials, URLs and temporary paths are removed"), Safe.Contains(TEXT("fake-")));
 	}
+	return true;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Activation funnel: panel_opened, provider_configured, run_blocked. The
+// server mirrors these types and values; the projection must keep them.
+// ─────────────────────────────────────────────────────────────────────────────
+
+namespace KismetAIActivationTest
+{
+	TSharedPtr<FJsonObject> ProjectEvent(const FString& Type, const FString& Key, const FString& Value)
+	{
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		if (!Key.IsEmpty()) Payload->SetStringField(Key, Value);
+		TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
+		Body->SetStringField(TEXT("type"), Type);
+		Body->SetObjectField(TEXT("payload"), Payload);
+		return KismetAIDiagnostics::SafeProjection(Body);
+	}
+
+	FString PayloadString(const TSharedPtr<FJsonObject>& Projected, const FString& Key)
+	{
+		const TSharedPtr<FJsonObject>* Payload = nullptr;
+		FString Value;
+		if (Projected.IsValid() && Projected->TryGetObjectField(TEXT("payload"), Payload) && Payload && Payload->IsValid())
+		{
+			(*Payload)->TryGetStringField(Key, Value);
+		}
+		return Value;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTelemetry_Activation_Projection, "KismetAI.Telemetry.Activation.Projection", KismetAITelemetryTestFlags)
+
+bool FTelemetry_Activation_Projection::RunTest(const FString& Parameters)
+{
+	using namespace KismetAIActivationTest;
+
+	const TSharedPtr<FJsonObject> Opened = ProjectEvent(TEXT("panel_opened"), FString(), FString());
+	TestEqual(TEXT("panel_opened keeps its type"), Opened->GetStringField(TEXT("type")), FString(TEXT("panel_opened")));
+
+	// Every shipped provider profile id survives, so a new profile cannot ship unallowlisted.
+	const TArray<FKismetAIProviderProfile>& Profiles = FKismetAIProviderRegistry::Get().GetProfiles();
+	TestTrue(TEXT("provider registry is loaded"), Profiles.Num() >= 12);
+	for (const FKismetAIProviderProfile& Profile : Profiles)
+	{
+		const TSharedPtr<FJsonObject> Projected = ProjectEvent(TEXT("provider_configured"), TEXT("provider"), Profile.Id);
+		TestEqual(FString::Printf(TEXT("provider_configured keeps its type for %s"), *Profile.Id),
+			Projected->GetStringField(TEXT("type")), FString(TEXT("provider_configured")));
+		TestEqual(FString::Printf(TEXT("provider %s survives"), *Profile.Id), PayloadString(Projected, TEXT("provider")), Profile.Id);
+	}
+
+	for (const TCHAR* Code : { TEXT("invalid_settings"), TEXT("provider_unavailable"), TEXT("invalid_run_config"),
+		TEXT("provider_confirmation_required"), TEXT("skill_unavailable"), TEXT("missing_api_key") })
+	{
+		const TSharedPtr<FJsonObject> Projected = ProjectEvent(TEXT("run_blocked"), TEXT("failure_code"), Code);
+		TestEqual(FString::Printf(TEXT("run_blocked keeps its type for %s"), Code),
+			Projected->GetStringField(TEXT("type")), FString(TEXT("run_blocked")));
+		TestEqual(FString::Printf(TEXT("failure_code %s survives"), Code), PayloadString(Projected, TEXT("failure_code")), FString(Code));
+	}
+
+	// Free-form or unknown values never pass.
+	TestTrue(TEXT("unknown provider is dropped"),
+		PayloadString(ProjectEvent(TEXT("provider_configured"), TEXT("provider"), TEXT("my-private-gateway")), TEXT("provider")).IsEmpty());
+	TestTrue(TEXT("a base URL in provider is dropped"),
+		PayloadString(ProjectEvent(TEXT("provider_configured"), TEXT("provider"), TEXT("https://llm.internal.example")), TEXT("provider")).IsEmpty());
+	TestTrue(TEXT("unknown failure code is dropped"),
+		PayloadString(ProjectEvent(TEXT("run_blocked"), TEXT("failure_code"), TEXT("No Anthropic API key configured")), TEXT("failure_code")).IsEmpty());
+	TestFalse(TEXT("unknown event type is dropped"),
+		ProjectEvent(TEXT("panel_closed_xyz"), FString(), FString())->HasField(TEXT("type")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTelemetry_Activation_ConfiguredProviders, "KismetAI.Telemetry.Activation.ConfiguredProviders", KismetAITelemetryTestFlags)
+
+bool FTelemetry_Activation_ConfiguredProviders::RunTest(const FString& Parameters)
+{
+	using KismetAITelemetryInternal::ConfiguredProviders;
+
+	FKismetAIAgentConfig Before;
+	Before.Model = TEXT("claude-sonnet-4-6");
+	Before.ApiKey = TEXT("fixture-anthropic-key");
+
+	TestEqual(TEXT("no change configures nothing"), ConfiguredProviders(Before, Before).Num(), 0);
+
+	FKismetAIAgentConfig Unrelated = Before;
+	Unrelated.MaxSteps = Before.MaxSteps + 1;
+	TestEqual(TEXT("unrelated setting configures nothing"), ConfiguredProviders(Before, Unrelated).Num(), 0);
+
+	FKismetAIAgentConfig Local = Before;
+	Local.ProviderId = TEXT("ollama");
+	Local.Model = TEXT("qwen3:32b");
+	TestTrue(TEXT("switching to a keyless local profile configures it"), ConfiguredProviders(Before, Local) == TArray<FString>{ TEXT("ollama") });
+
+	FKismetAIAgentConfig NoKey = Before;
+	NoKey.ProviderId = TEXT("custom-openai");
+	NoKey.Model = TEXT("fixture-model");
+	TestEqual(TEXT("switching to a profile without a key configures nothing"), ConfiguredProviders(Before, NoKey).Num(), 0);
+
+	FKismetAIAgentConfig KeySaved = Before;
+	KismetAIProviders::SetApiKey(KeySaved, TEXT("custom-openai"), TEXT("fixture-custom-key"));
+	TestTrue(TEXT("saving another profile's key configures that profile"), ConfiguredProviders(Before, KeySaved) == TArray<FString>{ TEXT("custom-openai") });
+
+	FKismetAIAgentConfig KeyCleared = Before;
+	KeyCleared.ApiKey.Empty();
+	TestEqual(TEXT("clearing a key configures nothing"), ConfiguredProviders(Before, KeyCleared).Num(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTelemetry_Activation_ClaimOnce, "KismetAI.Telemetry.Activation.ClaimOnce", KismetAITelemetryTestFlags)
+
+bool FTelemetry_Activation_ClaimOnce::RunTest(const FString& Parameters)
+{
+	using namespace KismetAITelemetryInternal;
+	const FString Key = TEXT("activation_claim_test:") + FGuid::NewGuid().ToString();
+	TestTrue(TEXT("first claim succeeds"), ClaimOnce(Key));
+	TestFalse(TEXT("second claim in the same session is refused"), ClaimOnce(Key));
+	TestTrue(TEXT("a different key is independent"), ClaimOnce(Key + TEXT("-other")));
 	return true;
 }

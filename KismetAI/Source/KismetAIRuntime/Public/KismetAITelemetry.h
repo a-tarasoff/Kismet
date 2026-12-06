@@ -7,6 +7,7 @@
 
 class FJsonObject;
 class FJsonValue;
+struct FKismetAIAgentConfig;
 
 // Legacy metadata telemetry compatibility. Every payload is projected through
 // KismetAIDiagnostics' allowlist before local storage or existing HTTP dispatch.
@@ -117,8 +118,28 @@ namespace KismetAITelemetry
 	// Generic event. Type goes to events.type, Payload to events.payload jsonb.
 	// Type values used today: plugin_loaded, plugin_unloaded, tool_call,
 	// api_error, log_warning, log_error, t3d_inject_error, compile_error,
-	// editor_map_opened.
+	// editor_map_opened, panel_opened, provider_configured, run_blocked.
 	KISMETAIRUNTIME_API void ReportEvent(const FString& Type, TSharedPtr<FJsonObject> Payload);
+
+	// Activation funnel ---------------------------------------------------
+	// Usage telemetry in the Runs consent category. Payload values are fixed
+	// identifiers that SafeProjection allowlists; nothing user-typed is sent.
+
+	// panel_opened, at most once per editor process: the Kismet panel was built.
+	KISMETAIRUNTIME_API void ReportPanelOpened();
+
+	// provider_configured {provider: <profile id>}, at most once per profile id
+	// per editor process. Never carries the key, base URL or model.
+	KISMETAIRUNTIME_API void ReportProviderConfigured(const FString& ProviderId);
+
+	// Reports provider_configured for each profile the change from Before to
+	// After configured: a newly selected provider or model that can run, or a
+	// profile whose stored key changed to a non-empty value.
+	KISMETAIRUNTIME_API void ReportProviderConfigChange(const FKismetAIAgentConfig& Before, const FKismetAIAgentConfig& After);
+
+	// run_blocked {failure_code}: a run the user asked for was refused before
+	// any model request was sent.
+	KISMETAIRUNTIME_API void ReportRunBlocked(const FString& FailureCode);
 
 	// Crash report (own table). Called by the startup scanner; can also be
 	// called by a runtime crash hook in future.

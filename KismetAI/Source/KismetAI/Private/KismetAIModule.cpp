@@ -1082,6 +1082,12 @@ void FKismetAIModule::BroadcastJS(const FString& Script)
 	}
 }
 
+void FKismetAIModule::SetAgentConfig(const FKismetAIAgentConfig& InConfig)
+{
+	KismetAITelemetry::ReportProviderConfigChange(AgentConfig, InConfig);
+	AgentConfig = InConfig;
+}
+
 void FKismetAIModule::LaunchAgent(const FString& UserMessage, const FString& ImagesJson, const FString& SessionId, const FString& RefsJson)
 {
 	if (Session->IsClosed()) return;
@@ -1097,8 +1103,10 @@ void FKismetAIModule::LaunchAgent(const FString& UserMessage, const FString& Ima
 	}
 	FKismetAIAgentConfig Config = AgentConfig;
 	FString SetupError;
-	if (!KismetAIRunSetup::Prepare(Config, SetupError))
+	FString SetupFailureCode;
+	if (!KismetAIRunSetup::Prepare(Config, SetupError, &SetupFailureCode))
 	{
+		KismetAITelemetry::ReportRunBlocked(SetupFailureCode);
 		BroadcastJS(FString::Printf(TEXT("window.onAgentEvent && window.onAgentEvent('error', {message:'%s',code:'run_setup_failed'})"), *SetupError.ReplaceCharWithEscapedChar()));
 		return;
 	}
@@ -1112,6 +1120,7 @@ void FKismetAIModule::LaunchAgent(const FString& UserMessage, const FString& Ima
 		const FKismetAIProviderProfile& Profile = KismetAIProviders::ResolveProfile(AgentConfig);
 		if (!KismetAIProviders::HasUsableKey(AgentConfig, Profile))
 		{
+			KismetAITelemetry::ReportRunBlocked(TEXT("missing_api_key"));
 			const FString ErrJson = MakeNoProviderKeyErrorJson(AgentConfig, *Profile.DisplayName);
 			BroadcastJS(FString::Printf(
 				TEXT("window.onAgentEvent && window.onAgentEvent('error', %s)"), *ErrJson));
