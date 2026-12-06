@@ -1776,6 +1776,90 @@ body.mode-plan-active .send-btn:disabled {
 	padding: 0 4px;
 }
 #update-banner-close:hover { color: var(--ue-foreground); }
+/* ── Nudge card: a small toast floating bottom-right, just above the input
+   box (or above the panel's bottom edge when the input is at the top). It
+   covers a corner of the chat, never the input, and holds at most two
+   buttons: the action and "No thanks"; × in the corner means "not now". ── */
+#kismet-nudge {
+	display: none;
+	position: fixed;
+	right: 14px;
+	bottom: 14px;
+	z-index: 900;
+	width: 288px;
+	max-width: calc(100% - 28px);
+	box-sizing: border-box;
+	padding: 12px;
+	background: var(--ue-panel);
+	border: 1px solid var(--ue-hairline);
+	border-radius: 10px;
+	box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+	font-size: 12px;
+}
+#kismet-nudge.visible { display: block; }
+#kismet-nudge-row { display: flex; gap: 10px; }
+#kismet-nudge-icon {
+	width: 26px;
+	height: 26px;
+	flex: none;
+	border-radius: 7px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: rgba(140, 78, 255, 0.14); /* --ue-primary-hover at 14% */
+	color: var(--ue-primary-soft);
+}
+#kismet-nudge-icon svg { width: 14px; height: 14px; }
+#kismet-nudge-body { min-width: 0; }
+#kismet-nudge-title {
+	color: var(--ue-foreground-header);
+	font-weight: 600;
+	font-size: 13px;
+	line-height: 1.35;
+	padding: 3px 18px 0 0;
+}
+#kismet-nudge-text { color: var(--ue-dim); line-height: 1.4; margin-top: 1px; }
+#kismet-nudge-text:empty { display: none; }
+#kismet-nudge-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px;
+	margin-top: 10px;
+	padding-left: 36px;
+}
+#kismet-nudge-actions:empty { display: none; }
+#kismet-nudge-actions button {
+	white-space: nowrap;
+	background: transparent;
+	color: #9D9DA3;
+	border: none;
+	border-radius: 6px;
+	padding: 4px 10px;
+	font-size: 12px;
+	font-weight: 500;
+	cursor: pointer;
+}
+#kismet-nudge-actions button:hover { background: rgba(255, 255, 255, 0.06); color: var(--ue-foreground-hover); }
+#kismet-nudge-actions button.primary { background: var(--ue-primary); color: #fff; }
+#kismet-nudge-actions button.primary:hover { background: var(--ue-primary-hover); }
+#kismet-nudge-close {
+	position: absolute;
+	top: 8px;
+	right: 8px;
+	width: 20px;
+	height: 20px;
+	padding: 0;
+	border: none;
+	border-radius: 5px;
+	background: transparent;
+	color: #6C6C72;
+	font-size: 14px;
+	line-height: 20px;
+	text-align: center;
+	cursor: pointer;
+}
+#kismet-nudge-close:hover { color: var(--ue-foreground-hover); background: rgba(255, 255, 255, 0.07); }
 #tab-list {
 	display: flex;
 	flex: 1;
@@ -7556,6 +7640,7 @@ window.onAgentStopped = function(willContinue) {
 	endRun();
 	// Hide queue UI when returning to idle
 	updateQueueVisibility([]);
+	onRunFinishedForNudge();
 };
 
 window.onSessionIdAssigned = function(sessionId) {
@@ -8596,6 +8681,210 @@ window.onTelemetryConsentResult = function(ok) {
 		currentTelemetryConsented = true;
 	}
 };
+
+// ── Nudge cards ──
+// Small single-purpose cards at the bottom of the panel. At most one per
+// editor session, and only after an agent run ends (never at launch or mid-run).
+// Priority, first eligible wins:
+//   email   — signed in, server-confirmed, not opted in or dismissed.
+//             "Not now" lasts for this editor session.
+//   enjoy   — "Enjoying Kismet?" from the 3rd run. Yes → GitHub card,
+//             Not really → feedback card (opens the in-editor report dialog).
+//   github  — after a "Yes", until starred or dismissed.
+//   discord — from the 6th run.
+// × snoozes a card for 14 days. Local state lives in <ConfigDir>/nudges.json.
+var KISMET_GITHUB_REPO_URL = 'https://github.com/kismetai-io/Kismet';
+var KISMET_FEEDBACK_URL = 'https://kismetai.io/contact';
+var NUDGE_ENJOY_MIN_RUNS = 3;
+var NUDGE_DISCORD_MIN_RUNS = 6;
+var NUDGE_SNOOZE_DAYS = 14;
+var NUDGE_SHOW_DELAY_MS = 1500;
+var nudgeShownThisSession = false;
+var nudgeCurrent = null; // 'email' | 'enjoy' | 'feedback' | 'github' | 'discord' | null
+
+function nudgeBridge() {
+	var k = window.ue && window.ue.kismetai;
+	return (k && k.getnudgestate && k.setnudgevalue) ? k : null;
+}
+
+function nudgeSet(key, value) {
+	var k = nudgeBridge();
+	if (k) k.setnudgevalue(key, value);
+}
+
+// A card is available unless dismissed/answered or snoozed into the future.
+function nudgeAvailable(value) {
+	if (!value) return true;
+	var until = Date.parse(value);
+	return !isNaN(until) && until <= Date.now();
+}
+
+function pickNudge(state) {
+	if (state.signedIn && state.marketingKnown && !state.marketingOptedIn && !state.marketingDismissed) return 'email';
+	if (state.completedRuns >= NUDGE_ENJOY_MIN_RUNS && nudgeAvailable(state.enjoy)) return 'enjoy';
+	if (state.enjoy === 'yes' && nudgeAvailable(state.github)) return 'github';
+	if (state.completedRuns >= NUDGE_DISCORD_MIN_RUNS && nudgeAvailable(state.discord)) return 'discord';
+	return null;
+}
+
+function onRunFinishedForNudge() {
+	var k = nudgeBridge();
+	if (!k) return;
+	k.getnudgestate().then(function(raw) {
+		var state;
+		try { state = JSON.parse(raw); } catch (e) { return; }
+		state.completedRuns = (state.completedRuns || 0) + 1;
+		nudgeSet('completedRuns', String(state.completedRuns));
+		if (nudgeShownThisSession) return;
+		var which = pickNudge(state);
+		if (!which) return;
+		setTimeout(function() {
+			if (isAgentRunning || nudgeShownThisSession) return;
+			if (loginPrompt && loginPrompt.classList.contains('visible')) return;
+			showNudge(which);
+		}, NUDGE_SHOW_DELAY_MS);
+	}).catch(function() {});
+}
+
+var NUDGE_ICONS = {
+	mail: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M4 7l8 6 8-6"/></svg>',
+	heart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.8 6.6a5 5 0 0 0-8.1-1.5L12 5.8l-.7-.7a5 5 0 0 0-7.1 7.1l7.8 7.8 7.8-7.8a5 5 0 0 0 1-5.6z"/></svg>',
+	chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.8 7l-5.2 1.5 1.5-4.9A8 8 0 1 1 21 12z"/></svg>',
+	github: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.7 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5z"/></svg>',
+	discord: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M20.32 4.37a19.8 19.8 0 0 0-4.89-1.52.07.07 0 0 0-.08.04c-.21.38-.44.87-.61 1.25a18.3 18.3 0 0 0-5.49 0 12.6 12.6 0 0 0-.62-1.25.08.08 0 0 0-.08-.04 19.7 19.7 0 0 0-4.88 1.52.07.07 0 0 0-.03.03C.53 9.05-.32 13.58.1 18.06a.08.08 0 0 0 .03.06 19.9 19.9 0 0 0 5.99 3.03.08.08 0 0 0 .08-.03c.46-.63.87-1.3 1.23-1.99a.08.08 0 0 0-.04-.11 13.1 13.1 0 0 1-1.87-.89.08.08 0 0 1-.01-.13l.37-.29a.07.07 0 0 1 .08-.01c3.93 1.79 8.18 1.79 12.06 0a.07.07 0 0 1 .08.01l.37.29a.08.08 0 0 1-.01.13c-.6.35-1.22.65-1.87.89a.08.08 0 0 0-.04.11c.36.7.77 1.36 1.22 1.99a.08.08 0 0 0 .08.03 19.8 19.8 0 0 0 6-3.03.08.08 0 0 0 .03-.06c.5-5.18-.84-9.67-3.55-13.66a.06.06 0 0 0-.03-.03zM8.02 15.33c-1.18 0-2.16-1.08-2.16-2.42 0-1.33.96-2.42 2.16-2.42 1.21 0 2.18 1.1 2.16 2.42 0 1.34-.96 2.42-2.16 2.42zm7.97 0c-1.18 0-2.15-1.08-2.15-2.42 0-1.33.95-2.42 2.15-2.42 1.21 0 2.18 1.1 2.16 2.42 0 1.34-.95 2.42-2.16 2.42z"/></svg>'
+};
+
+// Float the card just above the input box, its right edge on the input's.
+function positionNudge() {
+	var el = document.getElementById('kismet-nudge');
+	var input = document.getElementById('input-area');
+	if (!el) return;
+	var right = 14, bottom = 14;
+	if (input && input.offsetParent !== null) {
+		var r = input.getBoundingClientRect();
+		right = Math.max(14, window.innerWidth - r.right + 14);
+		if (document.body.classList.contains('input-bottom')) {
+			bottom = Math.max(14, window.innerHeight - r.top + 8);
+		}
+	}
+	el.style.right = right + 'px';
+	el.style.bottom = bottom + 'px';
+}
+window.addEventListener('resize', function() {
+	var el = document.getElementById('kismet-nudge');
+	if (el && el.classList.contains('visible')) positionNudge();
+});
+
+function showNudge(which) {
+	var el = document.getElementById('kismet-nudge');
+	var icon = document.getElementById('kismet-nudge-icon');
+	var title = document.getElementById('kismet-nudge-title');
+	var text = document.getElementById('kismet-nudge-text');
+	var actions = document.getElementById('kismet-nudge-actions');
+	if (!el || !icon || !title || !text || !actions) return;
+	nudgeShownThisSession = true;
+	nudgeCurrent = which;
+	actions.innerHTML = '';
+	text.textContent = '';
+
+	function setIcon(name) { icon.innerHTML = NUDGE_ICONS[name] || ''; }
+	function button(label, cls, onClick) {
+		var b = document.createElement('button');
+		b.type = 'button';
+		b.textContent = label;
+		if (cls) b.className = cls;
+		b.onclick = onClick;
+		actions.appendChild(b);
+		return b;
+	}
+	// "No thanks": never show this card again.
+	function noThanks(key) {
+		button('No thanks', '', function() { nudgeSet(key, 'dismissed'); hideNudge(); });
+	}
+
+	if (which === 'email') {
+		setIcon('mail');
+		title.textContent = 'Get Kismet updates by email?';
+		text.textContent = 'New features and tips. No spam.';
+		button('Yes, email me', 'primary', function() { nudgeMarketing('opt_in'); });
+		button('No thanks', '', function() { nudgeMarketing('dismiss'); });
+	} else if (which === 'enjoy') {
+		setIcon('heart');
+		title.textContent = 'Enjoying Kismet?';
+		button('Yes', 'primary', function() { nudgeSet('enjoy', 'yes'); showNudge('github'); });
+		button('Not really', '', function() { nudgeSet('enjoy', 'no'); showNudge('feedback'); });
+	} else if (which === 'feedback') {
+		setIcon('chat');
+		title.textContent = 'What should we improve?';
+		text.textContent = 'Tell us what got in your way. We read every message.';
+		button('Send feedback', 'primary', function() {
+			var k = window.ue && window.ue.kismetai;
+			if (k && k.openbugreport) k.openbugreport();
+			else openExternalUrl(KISMET_FEEDBACK_URL);
+			hideNudge();
+		});
+	} else if (which === 'github') {
+		setIcon('github');
+		title.textContent = 'Star Kismet on GitHub?';
+		text.textContent = 'It’s open source. A star helps other devs find it.';
+		button('★ Star', 'primary', function() {
+			openExternalUrl(KISMET_GITHUB_REPO_URL);
+			nudgeSet('github', 'dismissed');
+			showNudge('thanks');
+			setTimeout(function() { if (nudgeCurrent === 'thanks') hideNudge(); }, 2500);
+		});
+		noThanks('github');
+	} else if (which === 'thanks') {
+		setIcon('github');
+		title.textContent = 'Thanks for the star!';
+		text.textContent = 'It really helps.';
+	} else if (which === 'discord') {
+		setIcon('discord');
+		title.textContent = 'Join the Kismet Discord?';
+		text.textContent = 'Ask questions and share ideas with other devs.';
+		button('Join Discord', 'primary', function() {
+			openExternalUrl(KISMET_DISCORD_INVITE_URL);
+			nudgeSet('discord', 'dismissed');
+			hideNudge();
+		});
+		noThanks('discord');
+	}
+	positionNudge();
+	el.classList.add('visible');
+}
+
+function hideNudge() {
+	var el = document.getElementById('kismet-nudge');
+	if (el) el.classList.remove('visible');
+	nudgeCurrent = null;
+}
+
+// × and "Not now": email returns next editor session; other cards snooze.
+function nudgeNotNow() {
+	var key = (nudgeCurrent === 'feedback' || nudgeCurrent === 'thanks') ? null : nudgeCurrent;
+	if (key && key !== 'email') {
+		nudgeSet(key, new Date(Date.now() + NUDGE_SNOOZE_DAYS * 86400000).toISOString());
+	}
+	hideNudge();
+}
+
+function nudgeMarketing(action) {
+	// Hide at once and record in the background. If the request fails the
+	// server still has no decision, so the card can return in a later session.
+	hideNudge();
+	var k = window.ue && window.ue.kismetai;
+	if (k && k.setmarketingpreference) k.setmarketingpreference(action);
+}
+
+window.onMarketingPreferenceResult = function(ok) {
+	if (!ok) console.warn('Kismet: could not record the email preference; it will be offered again later.');
+};
+
+function openExternalUrl(url) {
+	if (window.ue && window.ue.kismetai && window.ue.kismetai.openinbrowser) {
+		window.ue.kismetai.openinbrowser(url);
+	}
+}
 
 // Account state lives in the "more" menu. The permanent footer line and the
 // tab-bar Sign in button are gone; the new-chat screen carries the one standing
@@ -10788,6 +11077,19 @@ waitForBridge().then(() => {
 	}
 });
 </script>
+<!-- ── Nudge card (email opt-in, then Discord / GitHub). Floats bottom-right
+     above the input, shown at most once per editor session, after a run ends. ── -->
+<div id="kismet-nudge" role="complementary" aria-live="polite">
+	<button id="kismet-nudge-close" type="button" title="Not now" aria-label="Not now" onclick="nudgeNotNow()">×</button>
+	<div id="kismet-nudge-row">
+		<div id="kismet-nudge-icon" aria-hidden="true"></div>
+		<div id="kismet-nudge-body">
+			<div id="kismet-nudge-title"></div>
+			<div id="kismet-nudge-text"></div>
+		</div>
+	</div>
+	<div id="kismet-nudge-actions"></div>
+</div>
 <div id="session-footer"></div><style>
 /* Skills: a list with one action per row. Installed, Browse and Create are
    tabs; the JSON editor only appears under Create. */
