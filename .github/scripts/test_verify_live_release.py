@@ -20,11 +20,16 @@ def manifest(version=VERSION, archives=ARCHIVES):
     ]}})
 
 
-def download_page(version=VERSION, archives=ARCHIVES):
+def route(engine, platform):
+    return f'/api/v1/download?version={VERSION}&amp;engine={engine}&amp;platform={platform}'
+
+
+def download_page(version=VERSION, archives=ARCHIVES, links=None):
+    links = links or {key: archive['url'] for key, archive in archives.items()}
     rows = ''.join(
-        f'<div><a href="{archive["url"]}">Download</a>'
+        f'<div><a href="{links[key]}">Download</a>'
         f'<p>SHA-256: <code>{archive["sha256"]}</code></p></div>'
-        for archive in archives.values()
+        for key, archive in archives.items()
     )
     return (f'<main><div><button aria-expanded="true"><span>v<!-- -->{version}</span>'
             f'<span>Latest</span></button><div>{rows}</div></div></main>')
@@ -75,6 +80,35 @@ class LiveReleaseTests(unittest.TestCase):
         path = installer_path('5.8', 'Win64')
         served[path] = served[path].replace('\n110\n', '\n109\n')
         with self.assertRaisesRegex(ValueError, r'Text installer manifest.*5\.8 Win64.*size.*110.*109'):
+            check.verify_release(VERSION, ARCHIVES, served.__getitem__)
+
+    def route_responses(self):
+        served = responses()
+        served['/download'] = download_page(links={key: route(*key) for key in ARCHIVES})
+        redirects = {route(*key).replace('&amp;', '&'): archive['url'] for key, archive in ARCHIVES.items()}
+        return served, redirects
+
+    def test_route_links_are_checked_through_their_redirect(self):
+        served, redirects = self.route_responses()
+        resolve = Mock(side_effect=redirects.__getitem__)
+        check.verify_release(VERSION, ARCHIVES, served.__getitem__, resolve)
+        self.assertCountEqual([call.args[0] for call in resolve.call_args_list], redirects)
+
+    def test_route_link_redirecting_to_the_wrong_archive_fails(self):
+        served, redirects = self.route_responses()
+        mac, win = (route(*key).replace('&amp;', '&') for key in ARCHIVES)
+        redirects[mac], redirects[win] = redirects[win], redirects[mac]
+        with self.assertRaisesRegex(ValueError, r'Download page.*sha256'):
+            check.verify_release(VERSION, ARCHIVES, served.__getitem__, redirects.__getitem__)
+
+    def test_route_link_without_a_redirect_fails(self):
+        served, redirects = self.route_responses()
+        with self.assertRaisesRegex(ValueError, r'does not redirect'):
+            check.verify_release(VERSION, ARCHIVES, served.__getitem__, lambda path: None)
+
+    def test_route_links_need_a_resolver(self):
+        served, _ = self.route_responses()
+        with self.assertRaisesRegex(ValueError, r'needs redirect resolution'):
             check.verify_release(VERSION, ARCHIVES, served.__getitem__)
 
     def test_wait_rechecks_after_stale_response(self):
