@@ -62,6 +62,10 @@ public:
 	static FString BuildCurlArgs(const FString& Url, const FString& ConfigPath,
 		const FString& BodyPath, const FString& OutputPath);
 	static FString MakeCallScratchDir();
+	// Status and time_connect from curl's -w output ("<http_code> <time_connect>").
+	// The pipe also carries stderr, so an error line may come first: only the last
+	// two tokens count. OutConnectSeconds is -1 when absent; OutResponseCode 0.
+	static void ParseWriteOut(const FString& StdOut, int32& OutResponseCode, double& OutConnectSeconds);
 
 	// --- post-transport classification and retry (pure, exposed for tests) ---
 	//

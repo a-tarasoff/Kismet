@@ -174,6 +174,49 @@ bool FApiFailure_PayloadSurvivesProjection::RunTest(const FString& Parameters)
 	return true;
 }
 
+// CreateProc gives curl one pipe for stdout and stderr, so with -sS a failed
+// transfer prints "curl: (56) Recv failure: ..." ahead of the -w output. The
+// status and time_connect must still be read, or a connection that was made and
+// then reset loses its stage.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FApiFailure_WriteOutAfterCurlError, "KismetAI.ApiFailure.WriteOutAfterCurlError", KismetAIApiFailureTest::Flags)
+bool FApiFailure_WriteOutAfterCurlError::RunTest(const FString& Parameters)
+{
+	auto Parse = [](const FString& StdOut, int32& Code, double& Connect)
+	{
+		FKismetAICurlModelClient::ParseWriteOut(StdOut, Code, Connect);
+	};
+	int32 Code = -1;
+	double Connect = -2.0;
+
+	Parse(TEXT("200 0.084512"), Code, Connect);
+	TestEqual(TEXT("plain status"), Code, 200);
+	TestEqual(TEXT("plain time_connect"), Connect, 0.084512);
+
+	// Bytes curl 8 wrote for a connection reset by the peer (exit 56).
+	Parse(TEXT("curl: (56) Recv failure: Connection reset by peer\n000 0.000502"), Code, Connect);
+	TestEqual(TEXT("no status after an error line"), Code, 0);
+	TestEqual(TEXT("time_connect after an error line"), Connect, 0.000502);
+	TestEqual(TEXT("a reset after connecting is awaiting_response"),
+		KismetAIApiFailure::StageForAttempt(true, 56, Code, Connect), FString(TEXT("awaiting_response")));
+
+	Parse(TEXT("curl: (7) Failed to connect to 127.0.0.1 port 9 after 0 ms: Couldn't connect to server\n000 0.000000"), Code, Connect);
+	TestEqual(TEXT("refused: no connection"), Connect, 0.0);
+
+	Parse(TEXT("curl: (52) Empty reply from server\r\n000 0.012000\r\n"), Code, Connect);
+	TestEqual(TEXT("CRLF output"), Connect, 0.012);
+	TestEqual(TEXT("an empty reply after connecting is awaiting_response"),
+		KismetAIApiFailure::StageForAttempt(true, 52, Code, Connect), FString(TEXT("awaiting_response")));
+
+	Parse(FString(), Code, Connect);
+	TestEqual(TEXT("no output: no status"), Code, 0);
+	TestEqual(TEXT("no output: connect unknown"), Connect, -1.0);
+
+	Parse(TEXT("curl: (6) Could not resolve host: api.invalid"), Code, Connect);
+	TestEqual(TEXT("error only: no status"), Code, 0);
+	TestEqual(TEXT("error only: connect unknown"), Connect, -1.0);
+	return true;
+}
+
 // runs.stop_reason comes from run_end. A failed run's stop reason used to be the
 // raw error type ("connection_error", "stream_error", a provider's own code),
 // which SafeProjection drops, so every such run reached the backend without one.
