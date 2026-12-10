@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "KismetAIModelClient.h"
+#include "KismetAIApiFailure.h"
 #include "KismetAIModelDiscovery.h"
 #include "KismetAIProviderProfile.h"
 #include "KismetAIModelCatalog.h"
@@ -193,6 +194,12 @@ FString FKismetAICurlModelClient::GetProviderName() const
 	return Provider.IsValid() ? Provider->GetName() : FString();
 }
 
+FString FKismetAICurlModelClient::GetApiType() const
+{
+	const FKismetAIProviderProfile* Profile = FKismetAIProviderRegistry::Get().Find(ProviderProfileId);
+	return Profile ? KismetAIApiFailure::ApiTypeName(Profile->Protocol) : FString();
+}
+
 int32 FKismetAICurlModelClient::CacheTtlSeconds() const
 {
 	return Provider.IsValid() ? Provider->CacheTtlSeconds() : 0;
@@ -238,7 +245,7 @@ FString FKismetAICurlModelClient::BuildCurlArgs(
 		TEXT("--config \"%s\" ")
 		TEXT("-d \"@%s\" ")
 		TEXT("-o \"%s\" ")
-		TEXT("-w \"%%{http_code}\""),
+		TEXT("-w \"%%{http_code} %%{time_connect}\""),
 		*Url, *ConfigPath, *BodyPath, *OutputPath);
 }
 
@@ -262,6 +269,7 @@ FModelCallOutcome FKismetAICurlModelClient::Call(
 		Refused.Result = EModelCallResult::FatalError;
 		Refused.ErrorType = TEXT("unsupported_provider");
 		Refused.ErrorMessage = SelectionError;
+		KismetAIApiFailure::Mark(Refused, KismetAIApiFailure::StagePreRequest);
 		return Refused;
 	}
 	FString PolicyError;
@@ -271,6 +279,7 @@ FModelCallOutcome FKismetAICurlModelClient::Call(
 		Refused.Result = EModelCallResult::FatalError;
 		Refused.ErrorType = TEXT("invalid_model_policy");
 		Refused.ErrorMessage = PolicyError;
+		KismetAIApiFailure::Mark(Refused, KismetAIApiFailure::StagePreRequest);
 		return Refused;
 	}
 	const TArray<FAgentMessage>& Messages = Request.Messages;
@@ -292,6 +301,7 @@ FModelCallOutcome FKismetAICurlModelClient::Call(
 		Unsupported.ErrorType = TEXT("unsupported_provider");
 		Unsupported.ErrorMessage = FString::Printf(
 			TEXT("Provider '%s' uses a protocol this build cannot send yet."), *WantedProfile);
+		KismetAIApiFailure::Mark(Unsupported, KismetAIApiFailure::StagePreRequest);
 		return Unsupported;
 	}
 
@@ -313,6 +323,7 @@ FModelCallOutcome FKismetAICurlModelClient::Call(
 				Refused.Result = EModelCallResult::FatalError;
 				Refused.ErrorType = PreflightType;
 				Refused.ErrorMessage = PreflightMessage;
+				KismetAIApiFailure::Mark(Refused, KismetAIApiFailure::StagePreRequest);
 				return Refused;
 			}
 			LastPreflightKey = PreflightKey;
@@ -348,6 +359,7 @@ FModelCallOutcome FKismetAICurlModelClient::Call(
 		Failed.Result = EModelCallResult::FatalError;
 		Failed.ErrorType = TEXT("transport_scratch_unavailable");
 		Failed.ErrorMessage = TEXT("Could not prepare private local model transport files.");
+		KismetAIApiFailure::Mark(Failed, KismetAIApiFailure::StagePreRequest);
 		return Failed;
 	};
 	const TArray<FString> ExtraHeaders = Provider->GetExtraCurlHeaders(Config, Shape);
@@ -489,8 +501,19 @@ FModelCallOutcome FKismetAICurlModelClient::Call(
 
 	FPlatformProcess::ClosePipe(StdOutReadPipe, StdOutWritePipe);
 
-	// StdOut contains the HTTP status code (from -w '%{http_code}')
-	int32 ResponseCode = FCString::Atoi(*StdOut.TrimStartAndEnd());
+	// StdOut holds "<http_code> <time_connect>" (from -w). time_connect is 0
+	// when no connection was made; it tells a connect failure from a provider
+	// that accepted the connection and never answered.
+	const FString WriteOut = StdOut.TrimStartAndEnd();
+	int32 ResponseCode = FCString::Atoi(*WriteOut);
+	double ConnectSeconds = -1.0;
+	{
+		FString StatusPart, ConnectPart;
+		if (WriteOut.Split(TEXT(" "), &StatusPart, &ConnectPart) && ConnectPart.IsNumeric())
+		{
+			ConnectSeconds = FCString::Atod(*ConnectPart);
+		}
+	}
 
 	KISMETAI_DEV_LOG(LogKismetAIAgent, Log, TEXT("curl done: exit=%d, http=%d, exec=%d, aborted=%d"),
 		ExitCode, ResponseCode, bExecOk, bCancelled ? 1 : 0);
@@ -511,7 +534,7 @@ FModelCallOutcome FKismetAICurlModelClient::Call(
 	// parser cannot dispatch until it sees one.
 	Decoder.Finish();
 
-	FModelCallOutcome Outcome = ClassifyAttempt(*Provider, *State, RawOutput, ExitCode, ResponseCode, bExecOk, bCancelled);
+	FModelCallOutcome Outcome = ClassifyAttempt(*Provider, *State, RawOutput, ExitCode, ResponseCode, bExecOk, bCancelled, ConnectSeconds);
 	Outcome.EffectiveMaxTokens = Config.MaxTokens;
 	Outcome.AttemptCount = 1;
 	return Outcome;
@@ -572,7 +595,8 @@ FModelCallOutcome FKismetAICurlModelClient::ClassifyAttempt(
 	int32 ExitCode,
 	int32 ResponseCode,
 	bool bExecOk,
-	bool bCancelled)
+	bool bCancelled,
+	double ConnectSeconds)
 {
 	const bool bHttpSuccess = bExecOk && ExitCode == 0 && ResponseCode > 0 && !bCancelled;
 
@@ -645,6 +669,7 @@ FModelCallOutcome FKismetAICurlModelClient::ClassifyAttempt(
 				Outcome.ContextLimit = FCString::Atoi(*Matcher.GetCaptureGroup(2));
 			}
 		}
+		KismetAIApiFailure::MarkAttempt(Outcome, bExecOk, ExitCode, ResponseCode, ConnectSeconds);
 		return Outcome;
 	}
 
@@ -668,6 +693,7 @@ FModelCallOutcome FKismetAICurlModelClient::ClassifyAttempt(
 		}
 		KISMETAI_LOG(LogKismetAIAgent, Warning,
 			TEXT("API call returned 200 with an in-stream error"));
+		KismetAIApiFailure::Mark(Outcome, KismetAIApiFailure::StageStream);
 		return Outcome;
 	}
 	bool bStreamComplete = false;
@@ -677,6 +703,7 @@ FModelCallOutcome FKismetAICurlModelClient::ClassifyAttempt(
 		Outcome.Result = EModelCallResult::RetryableError;
 		Outcome.ErrorType = TEXT("incomplete_stream");
 		Outcome.ErrorMessage = TEXT("The provider response ended before completion. Please retry; no partial tool calls were executed.");
+		KismetAIApiFailure::Mark(Outcome, KismetAIApiFailure::StageStream);
 		return Outcome;
 	}
 
@@ -744,6 +771,7 @@ FModelCallOutcome FKismetAICurlModelClient::RunRetryLoop(
 	{
 		Outcome.Result = EModelCallResult::FatalError;
 		Outcome.ErrorType = TEXT("invalid_model_policy");
+		KismetAIApiFailure::Mark(Outcome, KismetAIApiFailure::StagePreRequest);
 		return Outcome;
 	}
 	TArray<TSharedPtr<FJsonObject>> UsageReports;
@@ -794,6 +822,7 @@ FModelCallOutcome FKismetAICurlModelClient::RunRetryLoop(
 				Outcome.Result = EModelCallResult::FatalError;
 				Outcome.ErrorType = TEXT("run_budget_exhausted");
 				Outcome.ErrorMessage = Refused;
+				KismetAIApiFailure::Mark(Outcome, KismetAIApiFailure::StagePreRequest);
 				return Outcome;
 			}
 		}
@@ -827,6 +856,7 @@ FModelCallOutcome FKismetAICurlModelClient::RunRetryLoop(
 				Outcome.Result = EModelCallResult::FatalError;
 				Outcome.ErrorType = TEXT("run_budget_exhausted");
 				Outcome.ErrorMessage = Refused;
+				KismetAIApiFailure::Mark(Outcome, KismetAIApiFailure::StagePreRequest);
 				return Outcome;
 			}
 		}

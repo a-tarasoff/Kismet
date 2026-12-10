@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Artem Tarasov
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+#include "CoreMinimal.h"
+
+struct FModelCallOutcome;
+enum class EKismetAIWireProtocol : uint8;
+
+// Why a model call failed, in a fixed vocabulary that telemetry may carry.
+//
+// The provider's own error text is free text that can echo the request, so the
+// api_error event never sends it. It sends a stage and a reason from the lists
+// below instead. A reason is only given when the evidence names it: curl's exit
+// code, the provider's error type or code, or the provider's message about the
+// model. An HTTP status alone never picks a reason; without evidence the reason
+// is "unknown" and the status is reported next to it.
+namespace KismetAIApiFailure
+{
+	// Stages: where the call stopped.
+	//   pre_request          refused on this machine; nothing was sent
+	//   connect              no connection to the provider (DNS, TCP, TLS, connect timeout)
+	//   awaiting_response    connected, but no HTTP status arrived
+	//   http_response        the provider answered with a non-200 status
+	//   stream               HTTP 200, then an error inside the stream or a cut stream
+	//   response_validation  a complete 200 response the agent could not use
+	//   unknown              the evidence does not say
+	inline const TCHAR* const StagePreRequest = TEXT("pre_request");
+	inline const TCHAR* const StageConnect = TEXT("connect");
+	inline const TCHAR* const StageAwaitingResponse = TEXT("awaiting_response");
+	inline const TCHAR* const StageHttpResponse = TEXT("http_response");
+	inline const TCHAR* const StageStream = TEXT("stream");
+	inline const TCHAR* const StageResponseValidation = TEXT("response_validation");
+	inline const TCHAR* const Unknown = TEXT("unknown");
+
+	// Every stage and reason value. SafeProjection admits exactly these.
+	KISMETAIRUNTIME_API const TSet<FString>& Stages();
+	KISMETAIRUNTIME_API const TSet<FString>& Reasons();
+
+	// Reason from the provider's error type or code and its message.
+	KISMETAIRUNTIME_API FString ReasonForError(const FString& ErrorType, const FString& ErrorMessage);
+
+	// Reason from curl's exit code; empty when the code names no network failure.
+	KISMETAIRUNTIME_API FString ReasonForCurlExit(int32 ExitCode);
+
+	// Stage of one transport attempt. ConnectSeconds is curl's time_connect:
+	// zero when no connection was made, negative when unknown.
+	KISMETAIRUNTIME_API FString StageForAttempt(bool bExecOk, int32 ExitCode, int32 ResponseCode,
+		double ConnectSeconds);
+
+	// Stage and reason of one classified transport attempt.
+	KISMETAIRUNTIME_API void MarkAttempt(FModelCallOutcome& Outcome, bool bExecOk, int32 ExitCode,
+		int32 ResponseCode, double ConnectSeconds);
+
+	// Stage given by the caller, reason from the outcome's error type and message.
+	KISMETAIRUNTIME_API void Mark(FModelCallOutcome& Outcome, const TCHAR* Stage);
+
+	// "anthropic_messages", "openai_responses" or "openai_chat".
+	KISMETAIRUNTIME_API FString ApiTypeName(EKismetAIWireProtocol Protocol);
+	KISMETAIRUNTIME_API const TSet<FString>& ApiTypes();
+}

@@ -51,6 +51,8 @@ public:
 	virtual FModelCallOutcome CallWithRetry(const FModelCallRequest& Request, const FModelCallbacks& Callbacks) override;
 	virtual void Cancel() override;
 	virtual FString GetProviderName() const override;
+	virtual FString GetProviderProfileId() const override { return ProviderProfileId; }
+	virtual FString GetApiType() const override;
 	virtual int32 CacheTtlSeconds() const override;
 
 	// --- curl invocation (pure, exposed for testability) ---
@@ -67,7 +69,8 @@ public:
 	// decoded stream state, the raw body, curl's exit code and the HTTP status
 	// into an outcome. Partial tool calls never become a Success here.
 	static FModelCallOutcome ClassifyAttempt(const ILLMProvider& Provider, const ILLMStreamState& State,
-		const FString& RawOutput, int32 ExitCode, int32 ResponseCode, bool bExecOk, bool bCancelled);
+		const FString& RawOutput, int32 ExitCode, int32 ResponseCode, bool bExecOk, bool bCancelled,
+		double ConnectSeconds = -1.0);
 
 	// The retry policy CallWithRetry runs, with the single attempt and the
 	// cancellation flag supplied by the caller. CallWithRetry is exactly
