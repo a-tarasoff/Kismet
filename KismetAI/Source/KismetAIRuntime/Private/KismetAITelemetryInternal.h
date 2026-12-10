@@ -28,6 +28,15 @@ namespace KismetAITelemetryInternal
 	// (see KismetAITelemetry::ReportProviderConfigChange). No dedupe.
 	TArray<FString> ConfiguredProviders(const FKismetAIAgentConfig& Before, const FKismetAIAgentConfig& After);
 
+	// The stop_reason a run_end sends. SafeProjection drops any value outside
+	// its closed lists, so a failed run must not send a raw error type:
+	//   - a failed run ended by a model call sends that call's api_error reason
+	//     (off-list becomes "unknown");
+	//   - any other reason SafeProjection keeps is sent unchanged;
+	//   - anything else is normalized by KismetAIApiFailure::ReasonForError,
+	//     which gives a known reason or "unknown".
+	FString RunEndStopReason(const FString& Status, const FString& StopReason, const FString& ModelCallReason);
+
 	// True the first time Key is claimed in this process. Backs the
 	// once-per-editor-session activation events.
 	bool ClaimOnce(const FString& Key);

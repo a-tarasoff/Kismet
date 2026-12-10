@@ -108,17 +108,16 @@ namespace KismetAIDiagnosticsInternal
 		return true;
 	}
 
-	TSharedPtr<FJsonObject> Project(const TSharedPtr<FJsonObject>& Input, int32 Depth)
+	// Keys whose string value is kept only when it is one of LabelValues().
+	const TSet<FString>& LabelKeys()
 	{
-		auto Out = MakeShared<FJsonObject>();
-		if (!Input.IsValid() || Depth > 8) return Out;
-		static const TSet<FString> Ids = {TEXT("run_id"), TEXT("client_run_id"), TEXT("turn_id"), TEXT("call_id"), TEXT("request_id"), TEXT("attempt_id"), TEXT("message_id"), TEXT("uuid"), TEXT("summary_request_id"), TEXT("replaces")};
-		static const TSet<FString> Numbers = {TEXT("schema"), TEXT("attempt"), TEXT("idx"), TEXT("call_index"), TEXT("call_count"), TEXT("duration_ms"), TEXT("http_status"), TEXT("input_tokens"), TEXT("output_tokens"), TEXT("cache_read_tokens"), TEXT("cache_creation_tokens"), TEXT("cache_read_input_tokens"), TEXT("cache_creation_input_tokens"), TEXT("total_tokens"), TEXT("reasoning_tokens"), TEXT("num_steps"), TEXT("num_tool_calls"), TEXT("steps"), TEXT("tokens"), TEXT("result_bytes"), TEXT("compile_error_count"), TEXT("messages_before"), TEXT("messages_after"), TEXT("dropped_groups"), TEXT("dropped_tool_calls"), TEXT("retained_user_messages"), TEXT("estimated_tokens_after"), TEXT("tokens_before"), TEXT("tokens_after"), TEXT("effective_limit"), TEXT("context_window"), TEXT("output_reserve"), TEXT("last_reported_input_tokens"), TEXT("elapsed_seconds"), TEXT("model_requests"), TEXT("transport_requests"), TEXT("tool_calls"), TEXT("output_bytes"), TEXT("estimated_spend_usd"), TEXT("last_failed_model_http_status"), TEXT("transcript_messages"), TEXT("cost_usd"), TEXT("attempt_count")};
-		static const TSet<FString> Bools = {TEXT("journal_committed"), TEXT("success"), TEXT("will_retry"), TEXT("usage_complete"), TEXT("output_complete"), TEXT("is_mutation"), TEXT("attempted"), TEXT("handler_not_started"), TEXT("cancel_requested_while_running"), TEXT("applied_in_memory"), TEXT("package_was_dirty_before"), TEXT("save_included_preexisting_changes"), TEXT("retry_safe"), TEXT("persistence_complete"), TEXT("summarized")};
-		static const TSet<FString> Objects = {TEXT("payload"), TEXT("mutation_outcome"), TEXT("run_budget"), TEXT("usage"), TEXT("result"), TEXT("estimate"), TEXT("summary"), TEXT("projection"), TEXT("completion_summary")};
-		static const TSet<FString> Timestamps = {TEXT("started_at"), TEXT("ended_at"), TEXT("created_at")};
-		static const TSet<FString> Labels = {TEXT("type"), TEXT("record"), TEXT("status"), TEXT("outcome"), TEXT("phase"), TEXT("role"), TEXT("stop_reason"), TEXT("finish_reason"), TEXT("compile_status"), TEXT("save_status"), TEXT("recovery_status"), TEXT("usage_provenance"), TEXT("usage_scope"), TEXT("usage_basis"), TEXT("spend_basis"), TEXT("source"), TEXT("op"), TEXT("level"), TEXT("failure_code"), TEXT("error_code"), TEXT("provider")};
-		static const TSet<FString> Values = {
+		static const TSet<FString> Set = {TEXT("type"), TEXT("record"), TEXT("status"), TEXT("outcome"), TEXT("phase"), TEXT("role"), TEXT("stop_reason"), TEXT("finish_reason"), TEXT("compile_status"), TEXT("save_status"), TEXT("recovery_status"), TEXT("usage_provenance"), TEXT("usage_scope"), TEXT("usage_basis"), TEXT("spend_basis"), TEXT("source"), TEXT("op"), TEXT("level"), TEXT("failure_code"), TEXT("error_code"), TEXT("provider")};
+		return Set;
+	}
+
+	const TSet<FString>& LabelValues()
+	{
+		static const TSet<FString> Set = {
 			TEXT("user_message"), TEXT("assistant_message"), TEXT("tool_result_message"), TEXT("tool_call"), TEXT("model_attempt"), TEXT("context_compaction"), TEXT("session_meta"), TEXT("session_header"), TEXT("mutation_intent"), TEXT("mutation_reconciliation"), TEXT("run_budget"),
 			TEXT("attempt_start"), TEXT("attempt_end"), TEXT("done"), TEXT("error"), TEXT("plugin_loaded"), TEXT("plugin_unloaded"), TEXT("api_error"), TEXT("log_warning"), TEXT("log_error"), TEXT("compile_error"), TEXT("t3d_inject_error"), TEXT("editor_map_opened"),
 			TEXT("completed"), TEXT("complete"), TEXT("failed"), TEXT("cancelled"), TEXT("aborted"), TEXT("interrupted"), TEXT("uncertain"), TEXT("partial"), TEXT("succeeded"), TEXT("short_circuited"), TEXT("not_started"), TEXT("not_run"), TEXT("not_requested"), TEXT("saved"), TEXT("restored"), TEXT("partially_restored"), TEXT("restore_failed"), TEXT("not_tracked"), TEXT("committed"), TEXT("nothing_to_compact"),
@@ -129,7 +128,28 @@ namespace KismetAIDiagnosticsInternal
 			// Activation funnel: event types, provider profile ids (Config/providers.json), run_blocked codes.
 			TEXT("panel_opened"), TEXT("provider_configured"), TEXT("run_blocked"),
 			TEXT("anthropic"), TEXT("openai"), TEXT("google"), TEXT("deepseek"), TEXT("zai"), TEXT("moonshot"), TEXT("minimax"), TEXT("openrouter"), TEXT("ollama"), TEXT("lmstudio"), TEXT("custom-anthropic"), TEXT("custom-openai"), TEXT("unknown"),
+			// Refused session resumes and their journal guard (run stop reasons).
+			TEXT("unsupported_session_version"), TEXT("session_journal_missing"), TEXT("session_journal_unreadable"), TEXT("session_journal_already_exists"),
 			TEXT("invalid_settings"), TEXT("provider_unavailable"), TEXT("invalid_run_config"), TEXT("provider_confirmation_required"), TEXT("skill_unavailable"), TEXT("missing_api_key")};
+		return Set;
+	}
+
+	bool AllowsLabel(const FString& Key, const FString& Value)
+	{
+		if (!LabelKeys().Contains(Key)) return false;
+		// A failed run reports the closed api_error reason as its stop reason.
+		return LabelValues().Contains(Value) || (Key == TEXT("stop_reason") && KismetAIApiFailure::Reasons().Contains(Value));
+	}
+
+	TSharedPtr<FJsonObject> Project(const TSharedPtr<FJsonObject>& Input, int32 Depth)
+	{
+		auto Out = MakeShared<FJsonObject>();
+		if (!Input.IsValid() || Depth > 8) return Out;
+		static const TSet<FString> Ids = {TEXT("run_id"), TEXT("client_run_id"), TEXT("turn_id"), TEXT("call_id"), TEXT("request_id"), TEXT("attempt_id"), TEXT("message_id"), TEXT("uuid"), TEXT("summary_request_id"), TEXT("replaces")};
+		static const TSet<FString> Numbers = {TEXT("schema"), TEXT("attempt"), TEXT("idx"), TEXT("call_index"), TEXT("call_count"), TEXT("duration_ms"), TEXT("http_status"), TEXT("input_tokens"), TEXT("output_tokens"), TEXT("cache_read_tokens"), TEXT("cache_creation_tokens"), TEXT("cache_read_input_tokens"), TEXT("cache_creation_input_tokens"), TEXT("total_tokens"), TEXT("reasoning_tokens"), TEXT("num_steps"), TEXT("num_tool_calls"), TEXT("steps"), TEXT("tokens"), TEXT("result_bytes"), TEXT("compile_error_count"), TEXT("messages_before"), TEXT("messages_after"), TEXT("dropped_groups"), TEXT("dropped_tool_calls"), TEXT("retained_user_messages"), TEXT("estimated_tokens_after"), TEXT("tokens_before"), TEXT("tokens_after"), TEXT("effective_limit"), TEXT("context_window"), TEXT("output_reserve"), TEXT("last_reported_input_tokens"), TEXT("elapsed_seconds"), TEXT("model_requests"), TEXT("transport_requests"), TEXT("tool_calls"), TEXT("output_bytes"), TEXT("estimated_spend_usd"), TEXT("last_failed_model_http_status"), TEXT("transcript_messages"), TEXT("cost_usd"), TEXT("attempt_count")};
+		static const TSet<FString> Bools = {TEXT("journal_committed"), TEXT("success"), TEXT("will_retry"), TEXT("usage_complete"), TEXT("output_complete"), TEXT("is_mutation"), TEXT("attempted"), TEXT("handler_not_started"), TEXT("cancel_requested_while_running"), TEXT("applied_in_memory"), TEXT("package_was_dirty_before"), TEXT("save_included_preexisting_changes"), TEXT("retry_safe"), TEXT("persistence_complete"), TEXT("summarized")};
+		static const TSet<FString> Objects = {TEXT("payload"), TEXT("mutation_outcome"), TEXT("run_budget"), TEXT("usage"), TEXT("result"), TEXT("estimate"), TEXT("summary"), TEXT("projection"), TEXT("completion_summary")};
+		static const TSet<FString> Timestamps = {TEXT("started_at"), TEXT("ended_at"), TEXT("created_at")};
 		for (const auto& Pair : Input->Values)
 		{
 			const FString Key(Pair.Key);
@@ -147,7 +167,7 @@ namespace KismetAIDiagnosticsInternal
 				else if (Key == TEXT("model") && ModelIdentifier(Text)) Out->SetStringField(Key, Text);
 				else if (Key == TEXT("plugin_version") && PluginVersion(Text)) Out->SetStringField(Key, Text);
 				else if (const TSet<FString>* Closed = ClosedLabel(Key)) { if (Closed->Contains(Text)) Out->SetStringField(Key, Text); }
-				else if ((Ids.Contains(Key) && Identity(Text)) || (Labels.Contains(Key) && Values.Contains(Text))
+				else if ((Ids.Contains(Key) && Identity(Text)) || AllowsLabel(Key, Text)
 					|| ((Key == TEXT("tool") || Key == TEXT("tool_name")) && FKismetAIToolRegistry::Find(Text))) Out->SetStringField(Key, Text);
 			}
 			else if (Value->Type == EJson::Object && Objects.Contains(Key)) Out->SetObjectField(Key, Project(Value->AsObject(), Depth + 1));
@@ -288,6 +308,11 @@ namespace KismetAIDiagnosticsInternal
 		if (IFileManager::Get().DirectoryExists(*Directory)) ExpirePortable(Directory);
 #endif
 	}
+}
+
+bool KismetAIDiagnostics::AllowsLabel(const FString& Key, const FString& Value)
+{
+	return KismetAIDiagnosticsInternal::AllowsLabel(Key, Value);
 }
 
 TSharedPtr<FJsonObject> KismetAIDiagnostics::SafeProjection(const TSharedPtr<FJsonObject>& Payload)

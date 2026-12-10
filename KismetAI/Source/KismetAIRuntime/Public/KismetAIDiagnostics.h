@@ -8,6 +8,8 @@ class FJsonObject;
 namespace KismetAIDiagnostics
 {
 	KISMETAIRUNTIME_API TSharedPtr<FJsonObject> SafeProjection(const TSharedPtr<FJsonObject>& Payload);
+	// True when SafeProjection keeps Value as the string field Key.
+	KISMETAIRUNTIME_API bool AllowsLabel(const FString& Key, const FString& Value);
 	KISMETAIRUNTIME_API void Record(const FString& Event, const TSharedPtr<FJsonObject>& Payload);
 	KISMETAIRUNTIME_API void CapturePrompt(const FString& RunId, const FString& Prompt);
 	KISMETAIRUNTIME_API FString GetSafeLogPath();

@@ -10,6 +10,7 @@
 #include "KismetAIAgent.h"
 #include "KismetAIDiagnostics.h"
 #include "KismetAIModelClient.h"
+#include "KismetAITelemetryInternal.h"
 #include "KismetAILLMProvider.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -170,6 +171,53 @@ bool FApiFailure_PayloadSurvivesProjection::RunTest(const FString& Parameters)
 	TestEqual(TEXT("missing provider becomes unknown"), Odd->GetStringField(TEXT("provider")), FString(TEXT("unknown")));
 	TestEqual(TEXT("off-list api type becomes unknown"), Odd->GetStringField(TEXT("api_type")), FString(TEXT("unknown")));
 	TestFalse(TEXT("malformed version dropped"), Odd->HasField(TEXT("plugin_version")));
+	return true;
+}
+
+// runs.stop_reason comes from run_end. A failed run's stop reason used to be the
+// raw error type ("connection_error", "stream_error", a provider's own code),
+// which SafeProjection drops, so every such run reached the backend without one.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FApiFailure_RunEndStopReasonSurvivesProjection, "KismetAI.ApiFailure.RunEndStopReasonSurvivesProjection", KismetAIApiFailureTest::Flags)
+bool FApiFailure_RunEndStopReasonSurvivesProjection::RunTest(const FString& Parameters)
+{
+	auto Sent = [](const FString& Status, const FString& StopReason, const FString& ModelCallReason) -> FString
+	{
+		TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
+		Body->SetStringField(TEXT("status"), Status);
+		Body->SetStringField(TEXT("stop_reason"),
+			KismetAITelemetryInternal::RunEndStopReason(Status, StopReason, ModelCallReason));
+		FString Out;
+		return KismetAIDiagnostics::SafeProjection(Body)->TryGetStringField(TEXT("stop_reason"), Out) ? Out : TEXT("<dropped>");
+	};
+
+	{
+		TSharedPtr<FJsonObject> Raw = MakeShared<FJsonObject>();
+		Raw->SetStringField(TEXT("stop_reason"), TEXT("connection_error"));
+		TestFalse(TEXT("a raw error type is not admitted on its own"),
+			KismetAIDiagnostics::SafeProjection(Raw)->HasField(TEXT("stop_reason")));
+	}
+
+	TestEqual(TEXT("a failed model call reports its reason"),
+		Sent(TEXT("failed"), TEXT("connection_error"), TEXT("network_timeout")), FString(TEXT("network_timeout")));
+	TestEqual(TEXT("an error inside a 200 stream"),
+		Sent(TEXT("failed"), TEXT("stream_error"), TEXT("rate_limited")), FString(TEXT("rate_limited")));
+	TestEqual(TEXT("a model call without evidence is an explicit unknown"),
+		Sent(TEXT("failed"), TEXT("provider_error"), TEXT("unknown")), FString(TEXT("unknown")));
+	TestEqual(TEXT("an off-list model-call reason becomes unknown"),
+		Sent(TEXT("failed"), TEXT("connection_error"), TEXT("made up")), FString(TEXT("unknown")));
+	TestEqual(TEXT("a raw provider type is normalized when no call reason is known"),
+		Sent(TEXT("failed"), TEXT("insufficient_quota"), FString()), FString(TEXT("insufficient_credits")));
+	TestEqual(TEXT("an unrecognized raw code is an explicit unknown"),
+		Sent(TEXT("failed"), TEXT("some_new_provider_code"), FString()), FString(TEXT("unknown")));
+	TestEqual(TEXT("a local failure keeps its code"),
+		Sent(TEXT("failed"), TEXT("session_journal_write_failed"), FString()), FString(TEXT("session_journal_write_failed")));
+	TestEqual(TEXT("a refused resume keeps its code"),
+		Sent(TEXT("failed"), TEXT("session_journal_missing"), FString()), FString(TEXT("session_journal_missing")));
+	TestEqual(TEXT("max_steps is kept"), Sent(TEXT("failed"), TEXT("max_steps"), FString()), FString(TEXT("max_steps")));
+	TestEqual(TEXT("a completed run is untouched"),
+		Sent(TEXT("completed"), TEXT("end_turn"), FString()), FString(TEXT("end_turn")));
+	TestEqual(TEXT("a cancel wins over an earlier call failure"),
+		Sent(TEXT("cancelled"), TEXT("aborted"), TEXT("network_timeout")), FString(TEXT("aborted")));
 	return true;
 }
 

@@ -3,6 +3,7 @@
 
 #include "KismetAITelemetry.h"
 #include "KismetAIDiagnostics.h"
+#include "KismetAIApiFailure.h"
 
 #include "KismetAIAgent.h"
 #include "KismetAIAuth.h"
@@ -400,6 +401,20 @@ namespace KismetAITelemetryInternal
 		return Out;
 	}
 
+	FString RunEndStopReason(const FString& Status, const FString& StopReason, const FString& ModelCallReason)
+	{
+		if (Status == TEXT("failed") && !ModelCallReason.IsEmpty())
+		{
+			return KismetAIApiFailure::Reasons().Contains(ModelCallReason)
+				? ModelCallReason : FString(KismetAIApiFailure::Unknown);
+		}
+		if (KismetAIDiagnostics::AllowsLabel(TEXT("stop_reason"), StopReason))
+		{
+			return StopReason;
+		}
+		return KismetAIApiFailure::ReasonForError(StopReason, FString());
+	}
+
 	FCriticalSection GClaimLock;
 	TSet<FString> GClaims;
 
@@ -600,7 +615,8 @@ void KismetAITelemetry::ReportRunEnded(const FRunEndPayload& P)
 	Body->SetStringField(TEXT("client_run_id"), P.ClientRunId);
 	Body->SetStringField(TEXT("ended_at"), P.EndedAt.ToIso8601());
 	Body->SetStringField(TEXT("status"), P.Status);
-	Body->SetStringField(TEXT("stop_reason"), P.StopReason);
+	Body->SetStringField(TEXT("stop_reason"),
+		KismetAITelemetryInternal::RunEndStopReason(P.Status, P.StopReason, P.FailureReason));
 	Body->SetNumberField(TEXT("num_steps"), P.NumSteps);
 	Body->SetNumberField(TEXT("num_tool_calls"), P.NumToolCalls);
 	Body->SetNumberField(TEXT("input_tokens"), P.InputTokens);
