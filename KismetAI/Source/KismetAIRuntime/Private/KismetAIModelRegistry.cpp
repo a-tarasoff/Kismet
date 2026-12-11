@@ -19,6 +19,26 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogKismetAIModelRegistry, Log, All);
 
+namespace
+{
+	constexpr int32 MaxPlanRows = 40;
+
+	// Plan lists also name embedding, speech and image models; none can run the agent.
+	bool IsChatModelId(const FString& Id)
+	{
+		static const TCHAR* const NotChat[] = { TEXT("embed"), TEXT("whisper"), TEXT("tts"), TEXT("audio"),
+			TEXT("image"), TEXT("moderation"), TEXT("rerank") };
+		for (const TCHAR* Word : NotChat)
+		{
+			if (Id.Contains(Word, ESearchCase::IgnoreCase))
+			{
+				return false;
+			}
+		}
+		return !Id.IsEmpty();
+	}
+}
+
 FKismetAIModelRegistry::FKismetAIModelRegistry(FKismetAIModelCatalog& InCatalog, const FKismetAIProviderRegistry& InProviders,
 	TSharedRef<IKismetAIHttpFetcher> InFetcher, const FString& InCacheDir)
 	: Catalog(InCatalog)
@@ -172,6 +192,28 @@ void FKismetAIModelRegistry::RefreshProvider(const FKismetAIAgentConfig& Config,
 			State.Rows = KismetAIModelsApi::MakeLocalEntries(Profile.Id, Live, Config.ModelContextWindows);
 			State.bLive = true;
 		}
+		else if (Profile.bPlan)
+		{
+			// A plan's list is taken as it stands: no curated rows exist to merge into.
+			State.bPlan = true;
+			for (const FKismetAILiveModel& Model : Live)
+			{
+				if (State.Rows.Num() >= MaxPlanRows)
+				{
+					break;
+				}
+				if (!IsChatModelId(Model.Id) || Model.bToolCalls.Get(true) == false)
+				{
+					continue;
+				}
+				State.Rows.Add(MakePlanRow(Profile.Id, Model.Id, Model.DisplayName, Model.ContextWindow));
+			}
+			State.bLive = State.Rows.Num() > 0;
+			if (!State.bLive)
+			{
+				Error = TEXT("the list names no chat model");
+			}
+		}
 		else
 		{
 			TArray<const FKismetAIModelEntry*> Curated;
@@ -250,6 +292,67 @@ void FKismetAIModelRegistry::RefreshAllAsync(const FKismetAIAgentConfig& Config,
 			RefreshProvider(Config, Profile);
 		}
 	});
+}
+
+FKismetAIModelEntry FKismetAIModelRegistry::MakePlanRow(const FString& ProviderId, const FString& ModelId, const FString& Name,
+	int32 ContextWindow) const
+{
+	// The catalog's facts for this id (effort levels, thinking shape) where it
+	// knows the model; conservative defaults otherwise.
+	const FKismetAIModelEntry* Known = Catalog.Find(ModelId);
+	const bool bExact = Known && !Known->bPatternOnly && Known->Id.Equals(ModelId, ESearchCase::IgnoreCase);
+	FKismetAIModelEntry Row = Catalog.FindOrDefaults(ModelId);
+	Row.Id = ModelId;
+	Row.Ids.Reset();
+	Row.Alias = ModelId;
+	Row.Aliases.Reset();
+	Row.MatchPatterns.Reset();
+	Row.DisplayName = !Name.IsEmpty() ? Name : (bExact ? Known->DisplayName : ModelId);
+	Row.Provider = ProviderId;
+	Row.Tier.Reset();
+	Row.bInPicker = true;
+	Row.bPatternOnly = false;
+	if (ContextWindow > 0)
+	{
+		Row.ContextWindow = ContextWindow;
+	}
+	// Included in the plan: no per-token price is shown or estimated.
+	Row.Price = FKismetAIModelPrice();
+	Row.FastPrice.Reset();
+	Row.LongContextPrice.Reset();
+	Row.OpenRouterId.Reset();
+	Row.DerivedFrom.Reset();
+	Row.bRuntime = true;
+	Row.ContextSource = TEXT("plan");
+	return Row;
+}
+
+TArray<FKismetAIModelEntry> FKismetAIModelRegistry::GetPlanRows() const
+{
+	TMap<FString, FKismetAIProviderModelState> Snapshot;
+	{
+		FScopeLock Guard(&Lock);
+		Snapshot = States;
+	}
+	TArray<FKismetAIModelEntry> Rows;
+	for (const FKismetAIProviderProfile& Profile : Providers.GetProfiles())
+	{
+		if (!Profile.bPlan)
+		{
+			continue;
+		}
+		const FKismetAIProviderModelState* State = Snapshot.Find(Profile.Id);
+		if (State && State->bLive && State->bPlan)
+		{
+			Rows.Append(State->Rows);
+			continue;
+		}
+		for (const FKismetAIProfileModel& Model : Profile.Models)
+		{
+			Rows.Add(MakePlanRow(Profile.Id, Model.Id, Model.Name, Model.ContextWindow));
+		}
+	}
+	return Rows;
 }
 
 TArray<FKismetAIModelEntry> FKismetAIModelRegistry::GetPickerRows() const

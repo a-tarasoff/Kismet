@@ -67,6 +67,67 @@ bool FProviderProfile_ShippedProfilesLoad::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProviderProfile_PlanProfiles,
+	"KismetAI.ProviderProfile.PlanProfiles", ProviderProfileTestFlags)
+bool FProviderProfile_PlanProfiles::RunTest(const FString& Parameters)
+{
+	// Subscription plan keys: each plan has its own endpoint and its own key
+	// slot, and takes the model id the user picks from its list.
+	struct FCase { const TCHAR* Id; const TCHAR* Endpoint; const TCHAR* ListUrl; };
+	for (const FCase& Case : {
+		FCase{ TEXT("opencode-go"), TEXT("https://opencode.ai/inference/go/openai/v1/chat/completions"), TEXT("https://opencode.ai/inference/go/openai/v1/models") },
+		FCase{ TEXT("opencode-go-anthropic"), TEXT("https://opencode.ai/inference/go/anthropic/v1/messages"), TEXT("https://opencode.ai/inference/go/anthropic/v1/models") },
+		FCase{ TEXT("kimi-coding"), TEXT("https://api.kimi.com/coding/v1/chat/completions"), TEXT("https://api.kimi.com/coding/v1/models") },
+		FCase{ TEXT("zai-coding"), TEXT("https://api.z.ai/api/coding/paas/v4/chat/completions"), TEXT("https://api.z.ai/api/coding/paas/v4/models") },
+		FCase{ TEXT("zai-coding-cn"), TEXT("https://open.bigmodel.cn/api/coding/paas/v4/chat/completions"), TEXT("https://open.bigmodel.cn/api/coding/paas/v4/models") },
+		FCase{ TEXT("qwen-token-plan"), TEXT("https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/chat/completions"), TEXT("https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/models") },
+		FCase{ TEXT("qwen-token-plan-cn"), TEXT("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions"), TEXT("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1/models") },
+		FCase{ TEXT("qwen-token-plan-individual"), TEXT("https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/chat/completions"), TEXT("https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/models") },
+		FCase{ TEXT("qwen-token-plan-individual-cn"), TEXT("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions"), TEXT("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1/models") },
+		FCase{ TEXT("xiaomi-token-plan-ams"), TEXT("https://token-plan-ams.xiaomimimo.com/v1/chat/completions"), TEXT("https://token-plan-ams.xiaomimimo.com/v1/models") },
+		FCase{ TEXT("xiaomi-token-plan-sgp"), TEXT("https://token-plan-sgp.xiaomimimo.com/v1/chat/completions"), TEXT("https://token-plan-sgp.xiaomimimo.com/v1/models") },
+		FCase{ TEXT("xiaomi-token-plan-cn"), TEXT("https://token-plan-cn.xiaomimimo.com/v1/chat/completions"), TEXT("https://token-plan-cn.xiaomimimo.com/v1/models") } })
+	{
+		const FKismetAIProviderProfile& Profile = RequireProfile(*this, Case.Id);
+		TestTrue(FString(Case.Id) + TEXT(": is a plan"), Profile.bPlan);
+		TestTrue(FString(Case.Id) + TEXT(": takes the listed or typed model id"), Profile.bCustomModels);
+		TestEqual(FString(Case.Id) + TEXT(": own key slot"), Profile.KeySlot, FString(Case.Id));
+		TestFalse(FString(Case.Id) + TEXT(": is not self-hosted"), KismetAIProviders::IsSelfHosted(Profile));
+
+		FKismetAIAgentConfig Cfg = ConfigFor(TEXT("glm-5.3"), Case.Id);
+		Cfg.bProviderEnvironmentResolved = true;
+		Cfg.ProviderBaseUrls.Add(Profile.Id, Profile.BaseUrl);
+		TestEqual(FString(Case.Id) + TEXT(": an explicit plan wins over the catalog's provider"),
+			KismetAIProviders::ResolveProviderId(Cfg), FString(Case.Id));
+		TestEqual(FString(Case.Id) + TEXT(": endpoint"), MakeProviderForConfig(Cfg)->GetEndpointUrl(Cfg), FString(Case.Endpoint));
+		TestEqual(FString(Case.Id) + TEXT(": list URL"),
+			KismetAIModelsApi::ExpandUrl(Profile.ModelsUrl, KismetAIProviders::GetBaseUrl(Cfg, Profile)), FString(Case.ListUrl));
+		TestFalse(FString(Case.Id) + TEXT(": no key of its own, so not usable"), KismetAIProviders::HasUsableKey(Cfg, Profile));
+		KismetAIProviders::SetApiKey(Cfg, Profile.KeySlot, TEXT("plan-key"));
+		TestTrue(FString(Case.Id) + TEXT(": sends its own key"),
+			KismetAIProviders::BuildAuthHeaders(Cfg, Profile).ContainsByPredicate(
+				[](const FString& Header) { return Header.EndsWith(TEXT(" plan-key")); }));
+	}
+
+	// A pay-per-use key never reaches the same vendor's plan endpoint, and a plan
+	// does not take over the catalog's route for a model id it also serves.
+	FKismetAIAgentConfig PayPerUse = ConfigFor(TEXT("glm-5.3"));
+	KismetAIProviders::SetApiKey(PayPerUse, TEXT("zai"), TEXT("sk-z"));
+	TestEqual(TEXT("zai key stays out of the coding plan"),
+		KismetAIProviders::GetApiKey(PayPerUse, RequireProfile(*this, TEXT("zai-coding"))), FString());
+	TestEqual(TEXT("glm-5.3 still routes to zai"), KismetAIProviders::ProviderIdForModel(TEXT("glm-5.3")), FString(TEXT("zai")));
+
+	TestFalse(TEXT("the terms-limited plans say so"), RequireProfile(*this, TEXT("zai-coding")).PlanNotice.IsEmpty());
+	TestFalse(TEXT("the interactive-only plans say so"), RequireProfile(*this, TEXT("qwen-token-plan")).PlanNotice.IsEmpty());
+	TestFalse(TEXT("pay-per-use profiles are not plans"), RequireProfile(*this, TEXT("zai")).bPlan);
+
+	FString Error;
+	FKismetAIProviderRegistry Registry;
+	TestFalse(TEXT("a notice on a profile that is not a plan"), Registry.LoadFromJson(TEXT(R"({"schema_version":1,"providers":[
+		{"id":"a","protocol":"openai_chat","auth":"none","plan_notice":"x"}]})"), Error));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProviderProfile_EveryCatalogProviderExists,
 	"KismetAI.ProviderProfile.EveryCatalogProviderExists", ProviderProfileTestFlags)
 bool FProviderProfile_EveryCatalogProviderExists::RunTest(const FString& Parameters)

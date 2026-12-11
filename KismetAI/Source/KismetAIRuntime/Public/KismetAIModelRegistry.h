@@ -18,6 +18,7 @@ struct KISMETAIRUNTIME_API FKismetAIProviderModelState
 	FString ProviderId;
 	bool bLive = false;            // rows come from the provider's list (merged or discovered)
 	bool bLocal = false;           // discovered rows of a local or custom profile
+	bool bPlan = false;            // rows of a subscription plan profile, as its own list names them
 	bool bReachable = true;        // false: nothing answered at the list URL
 	FDateTime FetchedAtUtc;
 	FString Error;                 // last failure, kept for the settings line
@@ -51,6 +52,13 @@ public:
 	// rows where a refresh succeeded, then the discovered local groups.
 	TArray<FKismetAIModelEntry> GetPickerRows() const;
 
+	// Rows of every subscription plan profile, grouped in providers.json order:
+	// the plan's own list once it has been read, else the profile's "models".
+	// They are kept apart from GetPickerRows because a plan serves model ids the
+	// catalog files under another provider; each row names its plan as Provider
+	// and is selected together with it. Nothing is added to the catalog.
+	TArray<FKismetAIModelEntry> GetPlanRows() const;
+
 	// "curated", "live, 14:32", "not running" or "no list" — shown in the picker.
 	FString GetSourceLabel(const FString& ProviderId) const;
 	TOptional<FKismetAIProviderModelState> GetState(const FString& ProviderId) const;
@@ -69,6 +77,7 @@ private:
 	void DiscoverOllamaDetails(const FKismetAIAgentConfig& Config, const FKismetAIProviderProfile& Profile,
 		TArray<FKismetAILiveModel>& Models);
 	void Publish(FKismetAIProviderModelState&& State);
+	FKismetAIModelEntry MakePlanRow(const FString& ProviderId, const FString& ModelId, const FString& Name, int32 ContextWindow) const;
 	FString CachePath(const FString& ProviderId) const;
 
 	FKismetAIModelCatalog& Catalog;
