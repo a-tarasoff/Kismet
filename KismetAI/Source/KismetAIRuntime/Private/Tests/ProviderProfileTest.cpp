@@ -101,6 +101,7 @@ bool FProviderProfile_Routing::RunTest(const FString& Parameters)
 	TestEqual(TEXT("GPT-6.1 Sol -> openai"), KismetAIProviders::ProviderIdForModel(TEXT("gpt-6.1-sol")), FString(TEXT("openai")));
 	TestEqual(TEXT("MiniMax -> minimax"), KismetAIProviders::ProviderIdForModel(TEXT("MiniMax-M3")), FString(TEXT("minimax")));
 	TestEqual(TEXT("GLM -> zai"), KismetAIProviders::ProviderIdForModel(TEXT("glm-5.3")), FString(TEXT("zai")));
+	TestEqual(TEXT("GLM-5.4 -> zai"), KismetAIProviders::ProviderIdForModel(TEXT("glm-5.4")), FString(TEXT("zai")));
 	TestEqual(TEXT("DeepSeek -> deepseek"), KismetAIProviders::ProviderIdForModel(TEXT("deepseek-v4-pro")), FString(TEXT("deepseek")));
 
 	// Saved ids that predate the catalog still go where they always went.

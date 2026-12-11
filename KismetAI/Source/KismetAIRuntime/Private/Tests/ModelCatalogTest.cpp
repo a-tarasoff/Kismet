@@ -571,7 +571,7 @@ bool FModelCatalog_VendorReasoning::RunTest(const FString& Parameters)
 	{
 		TestEqual(FString(Id) + TEXT(": max output"), Catalog.FindOrDefaults(Id).MaxOutputTokens, 65536);
 	}
-	for (const TCHAR* Id : { TEXT("deepseek-v4-pro"), TEXT("deepseek-flash"), TEXT("glm-5.3"), TEXT("glm-5.3-flash"),
+	for (const TCHAR* Id : { TEXT("deepseek-v4-pro"), TEXT("deepseek-flash"), TEXT("glm-5.4"), TEXT("glm-5.3"), TEXT("glm-5.3-flash"),
 		TEXT("kimi-k3.1-pro"), TEXT("MiniMax-M3"), TEXT("MiniMax-M3.1-Flash") })
 	{
 		TestEqual(FString(Id) + TEXT(": max output"), Catalog.FindOrDefaults(Id).MaxOutputTokens, 131072);
@@ -600,6 +600,7 @@ bool FModelCatalog_OpenRouterRows::RunTest(const FString& Parameters)
 		{ TEXT("google/gemini-3.8-flash"), TEXT("Gemini 3.8 Flash"), TEXT("gemini-3.8-flash") },
 		{ TEXT("deepseek/deepseek-v4-pro"), TEXT("DeepSeek V4 Pro"), TEXT("deepseek-v4-pro") },
 		{ TEXT("deepseek/deepseek-v4.1-flash"), TEXT("DeepSeek V4.1 Flash"), TEXT("deepseek-flash") },
+		{ TEXT("z-ai/glm-5.4"), TEXT("GLM 5.4"), TEXT("glm-5.4") },
 		{ TEXT("z-ai/glm-5.3"), TEXT("GLM 5.3"), TEXT("glm-5.3") },
 		{ TEXT("moonshotai/kimi-k3.1-pro"), TEXT("Kimi K3.1 Pro"), TEXT("kimi-k3.1-pro") },
 		{ TEXT("minimax/minimax-m3.1-flash"), TEXT("MiniMax M3.1 Flash"), TEXT("MiniMax-M3.1-Flash") },
@@ -645,7 +646,11 @@ bool FModelCatalog_OpenRouterRows::RunTest(const FString& Parameters)
 			TestEqual(FString(Row.Id) + TEXT(": derived from its base"), Entry->DerivedFrom, Base->Id);
 			TestEqual(FString(Row.Id) + TEXT(": base context"), Entry->ContextWindow, Base->ContextWindow);
 			TestEqual(FString(Row.Id) + TEXT(": base max output"), Entry->MaxOutputTokens, Base->MaxOutputTokens);
-			TestEqual(FString(Row.Id) + TEXT(": base image input"), Entry->Caps.bImageInput, Base->Caps.bImageInput);
+			// GLM-5.4 takes images through OpenRouter; Z.ai's Anthropic endpoint does not document them.
+			if (FCString::Strcmp(Row.Base, TEXT("glm-5.4")) != 0)
+			{
+				TestEqual(FString(Row.Id) + TEXT(": base image input"), Entry->Caps.bImageInput, Base->Caps.bImageInput);
+			}
 			if (FCString::Strcmp(Row.Base, TEXT("kimi-k3.1-pro")) != 0)
 			{
 				TestEqual(FString(Row.Id) + TEXT(": base price"), Entry->Price.Input, Base->Price.Input);
@@ -660,6 +665,10 @@ bool FModelCatalog_OpenRouterRows::RunTest(const FString& Parameters)
 	const FKismetAIModelEntry* Glm = Catalog.Find(TEXT("z-ai/glm-5.3"));
 	TestTrue(TEXT("GLM via OpenRouter sends effort"), Glm && Glm->Caps.bReasoning && Glm->Caps.EffortLevels.Num() == 2);
 	TestFalse(TEXT("GLM via OpenRouter takes no images"), Glm && Glm->Caps.bImageInput);
+	const FKismetAIModelEntry* Glm54 = Catalog.Find(TEXT("z-ai/glm-5.4"));
+	TestTrue(TEXT("GLM-5.4 via OpenRouter sends effort"), Glm54 && Glm54->Caps.bReasoning && Glm54->Caps.EffortLevels.Num() == 2);
+	TestTrue(TEXT("GLM-5.4 via OpenRouter takes images"), Glm54 && Glm54->Caps.bImageInput);
+	TestFalse(TEXT("GLM-5.4 on Z.ai takes no images"), Catalog.FindOrDefaults(TEXT("glm-5.4")).Caps.bImageInput);
 	const FKismetAIModelEntry* Grok = Catalog.Find(TEXT("grok"));
 	TestTrue(TEXT("grok alias"), Grok && Grok->Id == TEXT("x-ai/grok-4.7") && Grok->ContextWindow == 500000 && Grok->MaxOutputTokens == 131072);
 	const FKismetAIModelEntry* Qwen = Catalog.Find(TEXT("qwen"));

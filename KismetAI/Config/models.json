@@ -271,6 +271,27 @@
 			}
 		},
 		{
+			"id": "glm-5.4",
+			"alias": "glm-5.4",
+			"aliases": ["glm-5.4-zai"],
+			"display_name": "GLM-5.4 (Z.ai)",
+			"provider": "zai",
+			"openrouter_id": "z-ai/glm-5.4",
+			"openrouter_name": "GLM 5.4",
+			"tier": "standard",
+			"picker": true,
+			"context_window": 1048576,
+			"max_output_tokens": 131072,
+			"_comment": "Prices: docs.z.ai/guides/overview/pricing and OpenRouter's Z.AI endpoint, checked 2026-12-10 (input $1.40, cached $0.26, output $4.40). Context 1M, max output 128K (docs.z.ai/guides/llm/glm-5.4). thinking.type only accepts enabled, so no thinking field is sent, as GLM-5.3. The model takes images, but only on the native API (image_url); /api/anthropic does not document image blocks, so image input and reasoning_effort stay off on the direct row and are on through OpenRouter (input_modalities text/image/video, reasoning_effort accepted).",
+			"pricing": { "input": 1.4, "output": 4.4, "cache_read": 0.26, "cache_write": 0.0 },
+			"capabilities": {
+				"thinking": false, "budget_thinking": false, "summarized_thinking_display": false,
+				"sampling_params": true, "legacy_thinking_beta": false, "effort": [],
+				"image_input": false
+			},
+			"openrouter_capabilities": { "reasoning": true, "effort": ["low", "high"], "image_input": true }
+		},
+		{
 			"id": "glm-5.3",
 			"alias": "glm",
 			"aliases": ["glm-5.3-zai"],
