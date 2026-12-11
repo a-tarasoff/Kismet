@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "KismetAIDiagnostics.h"
 #include "KismetAIToolRegistry.h"
+#include "KismetAIApiFailure.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "HAL/FileManager.h"
@@ -78,6 +79,26 @@ namespace KismetAIDiagnosticsInternal
 		return true;
 	}
 
+	// A plugin VersionName such as "0.10.2" or "0.11.0-beta.1".
+	bool PluginVersion(const FString& Value)
+	{
+		if (Value.IsEmpty() || Value.Len() > 32 || !FChar::IsDigit(Value[0])) return false;
+		for (const TCHAR Char : Value)
+		{
+			if (Char > 127 || !(FChar::IsAlnum(Char) || Char == '.' || Char == '-' || Char == '+')) return false;
+		}
+		return true;
+	}
+
+	// Labels with their own closed vocabulary (api_error), checked per key.
+	const TSet<FString>* ClosedLabel(const FString& Key)
+	{
+		if (Key == TEXT("failure_stage")) return &KismetAIApiFailure::Stages();
+		if (Key == TEXT("failure_reason")) return &KismetAIApiFailure::Reasons();
+		if (Key == TEXT("api_type")) return &KismetAIApiFailure::ApiTypes();
+		return nullptr;
+	}
+
 	// Lifecycle timestamps are re-emitted from the parsed value, never copied.
 	bool Timestamp(const FString& Value, FString& OutCanonical)
 	{
@@ -92,7 +113,7 @@ namespace KismetAIDiagnosticsInternal
 		auto Out = MakeShared<FJsonObject>();
 		if (!Input.IsValid() || Depth > 8) return Out;
 		static const TSet<FString> Ids = {TEXT("run_id"), TEXT("client_run_id"), TEXT("turn_id"), TEXT("call_id"), TEXT("request_id"), TEXT("attempt_id"), TEXT("message_id"), TEXT("uuid"), TEXT("summary_request_id"), TEXT("replaces")};
-		static const TSet<FString> Numbers = {TEXT("schema"), TEXT("attempt"), TEXT("idx"), TEXT("call_index"), TEXT("call_count"), TEXT("duration_ms"), TEXT("http_status"), TEXT("input_tokens"), TEXT("output_tokens"), TEXT("cache_read_tokens"), TEXT("cache_creation_tokens"), TEXT("cache_read_input_tokens"), TEXT("cache_creation_input_tokens"), TEXT("total_tokens"), TEXT("reasoning_tokens"), TEXT("num_steps"), TEXT("num_tool_calls"), TEXT("steps"), TEXT("tokens"), TEXT("result_bytes"), TEXT("compile_error_count"), TEXT("messages_before"), TEXT("messages_after"), TEXT("dropped_groups"), TEXT("dropped_tool_calls"), TEXT("retained_user_messages"), TEXT("estimated_tokens_after"), TEXT("tokens_before"), TEXT("tokens_after"), TEXT("effective_limit"), TEXT("context_window"), TEXT("output_reserve"), TEXT("last_reported_input_tokens"), TEXT("elapsed_seconds"), TEXT("model_requests"), TEXT("transport_requests"), TEXT("tool_calls"), TEXT("output_bytes"), TEXT("estimated_spend_usd"), TEXT("last_failed_model_http_status"), TEXT("transcript_messages"), TEXT("cost_usd")};
+		static const TSet<FString> Numbers = {TEXT("schema"), TEXT("attempt"), TEXT("idx"), TEXT("call_index"), TEXT("call_count"), TEXT("duration_ms"), TEXT("http_status"), TEXT("input_tokens"), TEXT("output_tokens"), TEXT("cache_read_tokens"), TEXT("cache_creation_tokens"), TEXT("cache_read_input_tokens"), TEXT("cache_creation_input_tokens"), TEXT("total_tokens"), TEXT("reasoning_tokens"), TEXT("num_steps"), TEXT("num_tool_calls"), TEXT("steps"), TEXT("tokens"), TEXT("result_bytes"), TEXT("compile_error_count"), TEXT("messages_before"), TEXT("messages_after"), TEXT("dropped_groups"), TEXT("dropped_tool_calls"), TEXT("retained_user_messages"), TEXT("estimated_tokens_after"), TEXT("tokens_before"), TEXT("tokens_after"), TEXT("effective_limit"), TEXT("context_window"), TEXT("output_reserve"), TEXT("last_reported_input_tokens"), TEXT("elapsed_seconds"), TEXT("model_requests"), TEXT("transport_requests"), TEXT("tool_calls"), TEXT("output_bytes"), TEXT("estimated_spend_usd"), TEXT("last_failed_model_http_status"), TEXT("transcript_messages"), TEXT("cost_usd"), TEXT("attempt_count")};
 		static const TSet<FString> Bools = {TEXT("journal_committed"), TEXT("success"), TEXT("will_retry"), TEXT("usage_complete"), TEXT("output_complete"), TEXT("is_mutation"), TEXT("attempted"), TEXT("handler_not_started"), TEXT("cancel_requested_while_running"), TEXT("applied_in_memory"), TEXT("package_was_dirty_before"), TEXT("save_included_preexisting_changes"), TEXT("retry_safe"), TEXT("persistence_complete"), TEXT("summarized")};
 		static const TSet<FString> Objects = {TEXT("payload"), TEXT("mutation_outcome"), TEXT("run_budget"), TEXT("usage"), TEXT("result"), TEXT("estimate"), TEXT("summary"), TEXT("projection"), TEXT("completion_summary")};
 		static const TSet<FString> Timestamps = {TEXT("started_at"), TEXT("ended_at"), TEXT("created_at")};
@@ -107,7 +128,7 @@ namespace KismetAIDiagnosticsInternal
 			TEXT("context_pressure"), TEXT("prompt_too_long"), TEXT("end_of_turn"), TEXT("resume"), TEXT("authentication_error"), TEXT("rate_limit_error"), TEXT("api_error"), TEXT("overloaded_error"), TEXT("invalid_request_error"), TEXT("network_error"), TEXT("summary_unavailable"), TEXT("summary_timeout"), TEXT("summary_provider_error"), TEXT("summary_prompt_too_long"), TEXT("summary_truncated"), TEXT("summary_empty"), TEXT("summary_tool_only"), TEXT("context_would_not_fit"), TEXT("intent_check_failed"), TEXT("session_journal_write_failed"), TEXT("unresolved_operation_evidence"), TEXT("run_budget_exhausted"), TEXT("run_budget_unavailable"),
 			// Activation funnel: event types, provider profile ids (Config/providers.json), run_blocked codes.
 			TEXT("panel_opened"), TEXT("provider_configured"), TEXT("run_blocked"),
-			TEXT("anthropic"), TEXT("openai"), TEXT("google"), TEXT("deepseek"), TEXT("zai"), TEXT("moonshot"), TEXT("minimax"), TEXT("openrouter"), TEXT("ollama"), TEXT("lmstudio"), TEXT("custom-anthropic"), TEXT("custom-openai"),
+			TEXT("anthropic"), TEXT("openai"), TEXT("google"), TEXT("deepseek"), TEXT("zai"), TEXT("moonshot"), TEXT("minimax"), TEXT("openrouter"), TEXT("ollama"), TEXT("lmstudio"), TEXT("custom-anthropic"), TEXT("custom-openai"), TEXT("unknown"),
 			TEXT("invalid_settings"), TEXT("provider_unavailable"), TEXT("invalid_run_config"), TEXT("provider_confirmation_required"), TEXT("skill_unavailable"), TEXT("missing_api_key")};
 		for (const auto& Pair : Input->Values)
 		{
@@ -115,6 +136,8 @@ namespace KismetAIDiagnosticsInternal
 			const auto& Value = Pair.Value;
 			if (!Value.IsValid()) continue;
 			if (Value->Type == EJson::Number && Numbers.Contains(Key) && FMath::IsFinite(Value->AsNumber())) Out->SetNumberField(Key, Value->AsNumber());
+			// "No HTTP response" is null, not 0.
+			else if (Value->Type == EJson::Null && Key == TEXT("http_status")) Out->SetField(Key, MakeShared<FJsonValueNull>());
 			else if (Value->Type == EJson::Boolean && Bools.Contains(Key)) Out->SetBoolField(Key, Value->AsBool());
 			else if (Value->Type == EJson::String)
 			{
@@ -122,6 +145,8 @@ namespace KismetAIDiagnosticsInternal
 				FString Canonical;
 				if (Timestamps.Contains(Key) && Timestamp(Text, Canonical)) Out->SetStringField(Key, Canonical);
 				else if (Key == TEXT("model") && ModelIdentifier(Text)) Out->SetStringField(Key, Text);
+				else if (Key == TEXT("plugin_version") && PluginVersion(Text)) Out->SetStringField(Key, Text);
+				else if (const TSet<FString>* Closed = ClosedLabel(Key)) { if (Closed->Contains(Text)) Out->SetStringField(Key, Text); }
 				else if ((Ids.Contains(Key) && Identity(Text)) || (Labels.Contains(Key) && Values.Contains(Text))
 					|| ((Key == TEXT("tool") || Key == TEXT("tool_name")) && FKismetAIToolRegistry::Find(Text))) Out->SetStringField(Key, Text);
 			}

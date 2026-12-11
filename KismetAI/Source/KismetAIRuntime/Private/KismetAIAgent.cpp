@@ -25,6 +25,8 @@
 #include "KismetAIModelCatalog.h"
 #include "KismetAIModelRegistry.h"
 #include "KismetAIAnthropicProvider.h"
+#include "KismetAIApiFailure.h"
+#include "KismetAIProviderProfile.h"
 #include "KismetAIPlanFile.h"
 #include "KismetAIContextProjection.h"
 #include "KismetAIStreamEvents.h"
@@ -636,6 +638,49 @@ static FString JsonArrayToString(const TArray<TSharedPtr<FJsonValue>>& Array)
 	Writer->WriteArrayEnd();
 	Writer->Close();
 	return Output;
+}
+
+TSharedPtr<FJsonObject> FKismetAIAgent::MakeApiErrorPayload(const FModelCallOutcome& Outcome,
+	const FString& ClientRunId, const FString& ProviderId, const FString& ApiType, const FString& Model,
+	const FString& PluginVersion)
+{
+	// Labels only: the provider's error text, URL and response body never go
+	// out. SafeProjection drops anything outside its allowlist on top of this.
+	auto Label = [](const FString& Value, const TSet<FString>& Allowed)
+	{
+		return Allowed.Contains(Value) ? Value : FString(KismetAIApiFailure::Unknown);
+	};
+	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("client_run_id"), ClientRunId);
+	Payload->SetStringField(TEXT("provider"), ProviderId.IsEmpty() ? FString(KismetAIApiFailure::Unknown) : ProviderId);
+	Payload->SetStringField(TEXT("api_type"), Label(ApiType, KismetAIApiFailure::ApiTypes()));
+	Payload->SetStringField(TEXT("model"), Model);
+	Payload->SetStringField(TEXT("plugin_version"), PluginVersion);
+	if (Outcome.HttpStatusCode > 0) Payload->SetNumberField(TEXT("http_status"), Outcome.HttpStatusCode);
+	else Payload->SetField(TEXT("http_status"), MakeShared<FJsonValueNull>());
+	Payload->SetStringField(TEXT("failure_stage"), Label(Outcome.FailureStage, KismetAIApiFailure::Stages()));
+	Payload->SetStringField(TEXT("failure_reason"), Outcome.FailureReason.IsEmpty()
+		? KismetAIApiFailure::ReasonForError(Outcome.ErrorType, Outcome.ErrorMessage)
+		: Label(Outcome.FailureReason, KismetAIApiFailure::Reasons()));
+	Payload->SetNumberField(TEXT("attempt_count"), Outcome.AttemptCount);
+	return Payload;
+}
+
+TSharedPtr<FJsonObject> FKismetAIAgent::BuildApiErrorPayload(const FModelCallOutcome& Outcome, const FString& ClientRunId) const
+{
+	// The client reports the profile it actually sent through; a client that
+	// does not know (test seams) falls back to the run's resolved profile.
+	FString ProviderId = ModelClient.GetProviderProfileId();
+	FString ApiType = ModelClient.GetApiType();
+	if (ProviderId.IsEmpty())
+	{
+		const FKismetAIProviderProfile& Profile = KismetAIProviders::ResolveProfile(Config);
+		ProviderId = Profile.Id;
+		if (ApiType.IsEmpty()) ApiType = KismetAIApiFailure::ApiTypeName(Profile.Protocol);
+	}
+	const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("KismetAI"));
+	const FString PluginVersion = Plugin.IsValid() ? Plugin->GetDescriptor().VersionName : FString();
+	return MakeApiErrorPayload(Outcome, ClientRunId, ProviderId, ApiType, Config.Model, PluginVersion);
 }
 
 EModelCallResult FKismetAIAgent::ClassifyCallOutcome(
@@ -1425,6 +1470,7 @@ FModelCallOutcome FKismetAIAgent::CallBudgetedModel(const FModelCallRequest& Req
 		{
 			Outcome.ErrorType = Budget->StopCode();
 			Outcome.ErrorMessage = Reason;
+			KismetAIApiFailure::Mark(Outcome, KismetAIApiFailure::StagePreRequest);
 			return Outcome;
 		}
 	}
@@ -4463,6 +4509,7 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 			Outcome.Result = EModelCallResult::FatalError;
 			Outcome.ErrorType = TEXT("context_compaction_failed");
 			Outcome.ErrorMessage = BudgetStop;
+			KismetAIApiFailure::Mark(Outcome, KismetAIApiFailure::StagePreRequest);
 		}
 
 		// Handle PromptTooLong: compact and retry once. The provider has just
@@ -4498,6 +4545,7 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 						 "on an incomplete history. Nothing was removed: the full session history is kept. Retry, "
 						 "or start a new session or switch to a model with a larger context window."),
 					*Reason);
+				KismetAIApiFailure::Mark(Outcome, KismetAIApiFailure::StagePreRequest);
 			}
 		}
 
@@ -4518,6 +4566,7 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 				Outcome.ErrorMessage = bExhausted
 					? TEXT("The model reached its output limit without completing the task. Try a smaller request.")
 					: TEXT("The model returned no answer or tool calls. Please retry or select another model.");
+				KismetAIApiFailure::Mark(Outcome, KismetAIApiFailure::StageResponseValidation);
 			}
 		}
 
@@ -4554,15 +4603,9 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 			}
 			ErrorObj->SetArrayField(TEXT("suggestions"), SuggestionsJson);
 
-			// Telemetry: surface the API error as a structured event before run_ended
-			{
-				TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
-				Payload->SetStringField(TEXT("client_run_id"), TelemetryRunId);
-				Payload->SetStringField(TEXT("error_type"), Outcome.ErrorType);
-				Payload->SetStringField(TEXT("error_message"), Outcome.ErrorMessage.Left(2000));
-				Payload->SetNumberField(TEXT("http_status"), Outcome.HttpStatusCode);
-				KismetAITelemetry::ReportEvent(TEXT("api_error"), Payload);
-			}
+			// Telemetry: surface the API error as a structured event before run_ended.
+			// Self-contained, so the cause survives when the run record does not.
+			KismetAITelemetry::ReportEvent(TEXT("api_error"), BuildApiErrorPayload(Outcome, TelemetryRunId));
 			// Persist the error to the session JSONL so a failed run leaves a
 			// record (otherwise the log just stops, indistinguishable from a
 			// completed session). ErrorObj already carries type/uuid/timestamp.

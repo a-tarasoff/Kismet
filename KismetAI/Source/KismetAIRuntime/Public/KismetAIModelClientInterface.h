@@ -83,5 +83,11 @@ public:
 	virtual void Cancel() = 0;
 
 	virtual FString GetProviderName() const = 0;
+
+	// The provider profile id ("anthropic", "openrouter", ...) and wire API
+	// ("anthropic_messages", ...) of the last call. Empty when the client does
+	// not know; the agent then falls back to the run's resolved profile.
+	virtual FString GetProviderProfileId() const { return FString(); }
+	virtual FString GetApiType() const { return FString(); }
 	virtual int32 CacheTtlSeconds() const = 0;
 };

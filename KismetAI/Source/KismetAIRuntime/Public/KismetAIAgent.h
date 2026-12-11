@@ -63,6 +63,10 @@ struct FModelCallOutcome
 	int32 HttpStatusCode = 0;
 	FString ErrorType;                  // "overloaded_error", "rate_limit_error", etc.
 	FString ErrorMessage;
+	// Where and why a failed call stopped, from KismetAIApiFailure's fixed
+	// vocabulary. Empty on success and on paths that never classified.
+	FString FailureStage;
+	FString FailureReason;
 	double RetryAfterSeconds = -1.0;    // From retry-after header, -1 if absent
 	int32 InputTokens = 0;             // From error body, for MaxTokensOverflow
 	int32 ContextLimit = 0;            // From error body, for MaxTokensOverflow
@@ -459,6 +463,13 @@ public:
 	// and telemetry error_type stay bound to Outcome.ErrorType so downstream tooling
 	// (eval framework, dashboards) keeps working unchanged.
 	static FUserFacingError BuildUserFacingError(const FModelCallOutcome& Outcome);
+
+	// The api_error telemetry payload: provider, wire API, requested model,
+	// plugin version, run id, HTTP status (null without a response), failure
+	// stage and normalized reason. No error text, URL, key or response body.
+	static TSharedPtr<FJsonObject> MakeApiErrorPayload(const FModelCallOutcome& Outcome, const FString& ClientRunId,
+		const FString& ProviderId, const FString& ApiType, const FString& Model, const FString& PluginVersion);
+	TSharedPtr<FJsonObject> BuildApiErrorPayload(const FModelCallOutcome& Outcome, const FString& ClientRunId) const;
 
 	// Pure classifier for Anthropic API call outcomes. Maps the post-curl signals
 	// (process exit code, HTTP status, parsed error fields, abort flag) to one of
