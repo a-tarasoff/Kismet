@@ -659,9 +659,7 @@ TSharedPtr<FJsonObject> FKismetAIAgent::MakeApiErrorPayload(const FModelCallOutc
 	if (Outcome.HttpStatusCode > 0) Payload->SetNumberField(TEXT("http_status"), Outcome.HttpStatusCode);
 	else Payload->SetField(TEXT("http_status"), MakeShared<FJsonValueNull>());
 	Payload->SetStringField(TEXT("failure_stage"), Label(Outcome.FailureStage, KismetAIApiFailure::Stages()));
-	Payload->SetStringField(TEXT("failure_reason"), Outcome.FailureReason.IsEmpty()
-		? KismetAIApiFailure::ReasonForError(Outcome.ErrorType, Outcome.ErrorMessage)
-		: Label(Outcome.FailureReason, KismetAIApiFailure::Reasons()));
+	Payload->SetStringField(TEXT("failure_reason"), KismetAIApiFailure::ReasonForOutcome(Outcome));
 	Payload->SetNumberField(TEXT("attempt_count"), Outcome.AttemptCount);
 	return Payload;
 }
@@ -3543,6 +3541,8 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 	int32 TelemetryMsgIdx = 0;
 	int32 TelemetryToolCalls = 0;
 	bool bTelemetryEndReported = false;
+	// api_error reason of the model call that ends the run, if one does.
+	FString TelemetryFailureReason;
 
 	// Session management: generate or reuse session ID
 	const bool bNewSession = SessionId.IsEmpty() || bStartNewSession;
@@ -3592,6 +3592,7 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 		P.CacheCreationTokens = TokenStats.TotalCacheWriteTokens;
 		P.CostUSD = TokenStats.EstimatedCostUSD;
 		P.ErrorMessage = ErrMsg;
+		P.FailureReason = TelemetryFailureReason;
 		KismetAITelemetry::ReportRunEnded(P);
 	};
 
@@ -4606,6 +4607,9 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 			// Telemetry: surface the API error as a structured event before run_ended.
 			// Self-contained, so the cause survives when the run record does not.
 			KismetAITelemetry::ReportEvent(TEXT("api_error"), BuildApiErrorPayload(Outcome, TelemetryRunId));
+			// runs.stop_reason gets the same normalized reason; the raw error type
+			// stays in the session journal and the panel's error.
+			TelemetryFailureReason = KismetAIApiFailure::ReasonForOutcome(Outcome);
 			// Persist the error to the session JSONL so a failed run leaves a
 			// record (otherwise the log just stops, indistinguishable from a
 			// completed session). ErrorObj already carries type/uuid/timestamp.

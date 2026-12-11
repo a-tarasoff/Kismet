@@ -209,6 +209,12 @@ namespace KismetAIApiFailure
 		Outcome.FailureReason = ReasonForError(Outcome.ErrorType, Outcome.ErrorMessage);
 	}
 
+	FString ReasonForOutcome(const FModelCallOutcome& Outcome)
+	{
+		if (Outcome.FailureReason.IsEmpty()) return ReasonForError(Outcome.ErrorType, Outcome.ErrorMessage);
+		return Reasons().Contains(Outcome.FailureReason) ? Outcome.FailureReason : FString(Unknown);
+	}
+
 	FString ApiTypeName(EKismetAIWireProtocol Protocol)
 	{
 		switch (Protocol)

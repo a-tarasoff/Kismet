@@ -10,6 +10,7 @@
 #include "KismetAIAgent.h"
 #include "KismetAIDiagnostics.h"
 #include "KismetAIModelClient.h"
+#include "KismetAITelemetryInternal.h"
 #include "KismetAILLMProvider.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -170,6 +171,96 @@ bool FApiFailure_PayloadSurvivesProjection::RunTest(const FString& Parameters)
 	TestEqual(TEXT("missing provider becomes unknown"), Odd->GetStringField(TEXT("provider")), FString(TEXT("unknown")));
 	TestEqual(TEXT("off-list api type becomes unknown"), Odd->GetStringField(TEXT("api_type")), FString(TEXT("unknown")));
 	TestFalse(TEXT("malformed version dropped"), Odd->HasField(TEXT("plugin_version")));
+	return true;
+}
+
+// CreateProc gives curl one pipe for stdout and stderr, so with -sS a failed
+// transfer prints "curl: (56) Recv failure: ..." ahead of the -w output. The
+// status and time_connect must still be read, or a connection that was made and
+// then reset loses its stage.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FApiFailure_WriteOutAfterCurlError, "KismetAI.ApiFailure.WriteOutAfterCurlError", KismetAIApiFailureTest::Flags)
+bool FApiFailure_WriteOutAfterCurlError::RunTest(const FString& Parameters)
+{
+	auto Parse = [](const FString& StdOut, int32& Code, double& Connect)
+	{
+		FKismetAICurlModelClient::ParseWriteOut(StdOut, Code, Connect);
+	};
+	int32 Code = -1;
+	double Connect = -2.0;
+
+	Parse(TEXT("200 0.084512"), Code, Connect);
+	TestEqual(TEXT("plain status"), Code, 200);
+	TestEqual(TEXT("plain time_connect"), Connect, 0.084512);
+
+	// Bytes curl 8 wrote for a connection reset by the peer (exit 56).
+	Parse(TEXT("curl: (56) Recv failure: Connection reset by peer\n000 0.000502"), Code, Connect);
+	TestEqual(TEXT("no status after an error line"), Code, 0);
+	TestEqual(TEXT("time_connect after an error line"), Connect, 0.000502);
+	TestEqual(TEXT("a reset after connecting is awaiting_response"),
+		KismetAIApiFailure::StageForAttempt(true, 56, Code, Connect), FString(TEXT("awaiting_response")));
+
+	Parse(TEXT("curl: (7) Failed to connect to 127.0.0.1 port 9 after 0 ms: Couldn't connect to server\n000 0.000000"), Code, Connect);
+	TestEqual(TEXT("refused: no connection"), Connect, 0.0);
+
+	Parse(TEXT("curl: (52) Empty reply from server\r\n000 0.012000\r\n"), Code, Connect);
+	TestEqual(TEXT("CRLF output"), Connect, 0.012);
+	TestEqual(TEXT("an empty reply after connecting is awaiting_response"),
+		KismetAIApiFailure::StageForAttempt(true, 52, Code, Connect), FString(TEXT("awaiting_response")));
+
+	Parse(FString(), Code, Connect);
+	TestEqual(TEXT("no output: no status"), Code, 0);
+	TestEqual(TEXT("no output: connect unknown"), Connect, -1.0);
+
+	Parse(TEXT("curl: (6) Could not resolve host: api.invalid"), Code, Connect);
+	TestEqual(TEXT("error only: no status"), Code, 0);
+	TestEqual(TEXT("error only: connect unknown"), Connect, -1.0);
+	return true;
+}
+
+// runs.stop_reason comes from run_end. A failed run's stop reason used to be the
+// raw error type ("connection_error", "stream_error", a provider's own code),
+// which SafeProjection drops, so every such run reached the backend without one.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FApiFailure_RunEndStopReasonSurvivesProjection, "KismetAI.ApiFailure.RunEndStopReasonSurvivesProjection", KismetAIApiFailureTest::Flags)
+bool FApiFailure_RunEndStopReasonSurvivesProjection::RunTest(const FString& Parameters)
+{
+	auto Sent = [](const FString& Status, const FString& StopReason, const FString& ModelCallReason) -> FString
+	{
+		TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
+		Body->SetStringField(TEXT("status"), Status);
+		Body->SetStringField(TEXT("stop_reason"),
+			KismetAITelemetryInternal::RunEndStopReason(Status, StopReason, ModelCallReason));
+		FString Out;
+		return KismetAIDiagnostics::SafeProjection(Body)->TryGetStringField(TEXT("stop_reason"), Out) ? Out : TEXT("<dropped>");
+	};
+
+	{
+		TSharedPtr<FJsonObject> Raw = MakeShared<FJsonObject>();
+		Raw->SetStringField(TEXT("stop_reason"), TEXT("connection_error"));
+		TestFalse(TEXT("a raw error type is not admitted on its own"),
+			KismetAIDiagnostics::SafeProjection(Raw)->HasField(TEXT("stop_reason")));
+	}
+
+	TestEqual(TEXT("a failed model call reports its reason"),
+		Sent(TEXT("failed"), TEXT("connection_error"), TEXT("network_timeout")), FString(TEXT("network_timeout")));
+	TestEqual(TEXT("an error inside a 200 stream"),
+		Sent(TEXT("failed"), TEXT("stream_error"), TEXT("rate_limited")), FString(TEXT("rate_limited")));
+	TestEqual(TEXT("a model call without evidence is an explicit unknown"),
+		Sent(TEXT("failed"), TEXT("provider_error"), TEXT("unknown")), FString(TEXT("unknown")));
+	TestEqual(TEXT("an off-list model-call reason becomes unknown"),
+		Sent(TEXT("failed"), TEXT("connection_error"), TEXT("made up")), FString(TEXT("unknown")));
+	TestEqual(TEXT("a raw provider type is normalized when no call reason is known"),
+		Sent(TEXT("failed"), TEXT("insufficient_quota"), FString()), FString(TEXT("insufficient_credits")));
+	TestEqual(TEXT("an unrecognized raw code is an explicit unknown"),
+		Sent(TEXT("failed"), TEXT("some_new_provider_code"), FString()), FString(TEXT("unknown")));
+	TestEqual(TEXT("a local failure keeps its code"),
+		Sent(TEXT("failed"), TEXT("session_journal_write_failed"), FString()), FString(TEXT("session_journal_write_failed")));
+	TestEqual(TEXT("a refused resume keeps its code"),
+		Sent(TEXT("failed"), TEXT("session_journal_missing"), FString()), FString(TEXT("session_journal_missing")));
+	TestEqual(TEXT("max_steps is kept"), Sent(TEXT("failed"), TEXT("max_steps"), FString()), FString(TEXT("max_steps")));
+	TestEqual(TEXT("a completed run is untouched"),
+		Sent(TEXT("completed"), TEXT("end_turn"), FString()), FString(TEXT("end_turn")));
+	TestEqual(TEXT("a cancel wins over an earlier call failure"),
+		Sent(TEXT("cancelled"), TEXT("aborted"), TEXT("network_timeout")), FString(TEXT("aborted")));
 	return true;
 }
 

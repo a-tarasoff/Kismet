@@ -56,6 +56,10 @@ namespace KismetAIApiFailure
 	// Stage given by the caller, reason from the outcome's error type and message.
 	KISMETAIRUNTIME_API void Mark(FModelCallOutcome& Outcome, const TCHAR* Stage);
 
+	// The outcome's reason from Reasons(): its marked reason, else one derived
+	// from its error type and message. Never empty.
+	KISMETAIRUNTIME_API FString ReasonForOutcome(const FModelCallOutcome& Outcome);
+
 	// "anthropic_messages", "openai_responses" or "openai_chat".
 	KISMETAIRUNTIME_API FString ApiTypeName(EKismetAIWireProtocol Protocol);
 	KISMETAIRUNTIME_API const TSet<FString>& ApiTypes();

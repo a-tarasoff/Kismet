@@ -249,6 +249,20 @@ FString FKismetAICurlModelClient::BuildCurlArgs(
 		*Url, *ConfigPath, *BodyPath, *OutputPath);
 }
 
+void FKismetAICurlModelClient::ParseWriteOut(const FString& StdOut, int32& OutResponseCode, double& OutConnectSeconds)
+{
+	OutResponseCode = 0;
+	OutConnectSeconds = -1.0;
+	TArray<FString> Tokens;
+	StdOut.ParseIntoArrayWS(Tokens);
+	if (Tokens.Num() < 2) return;
+	const FString& Status = Tokens[Tokens.Num() - 2];
+	const FString& Connect = Tokens.Last();
+	if (Status.Len() != 3 || !Status.IsNumeric() || !Connect.IsNumeric()) return;
+	OutResponseCode = FCString::Atoi(*Status);
+	OutConnectSeconds = FCString::Atod(*Connect);
+}
+
 FString FKismetAICurlModelClient::MakeCallScratchDir()
 {
 	const FString Override = FPlatformMisc::GetEnvironmentVariable(TEXT("KISMETAI_TRANSPORT_SCRATCH_ROOT"));
@@ -501,19 +515,11 @@ FModelCallOutcome FKismetAICurlModelClient::Call(
 
 	FPlatformProcess::ClosePipe(StdOutReadPipe, StdOutWritePipe);
 
-	// StdOut holds "<http_code> <time_connect>" (from -w). time_connect is 0
-	// when no connection was made; it tells a connect failure from a provider
-	// that accepted the connection and never answered.
-	const FString WriteOut = StdOut.TrimStartAndEnd();
-	int32 ResponseCode = FCString::Atoi(*WriteOut);
+	// time_connect is 0 when no connection was made; it tells a connect failure
+	// from a provider that accepted the connection and never answered.
+	int32 ResponseCode = 0;
 	double ConnectSeconds = -1.0;
-	{
-		FString StatusPart, ConnectPart;
-		if (WriteOut.Split(TEXT(" "), &StatusPart, &ConnectPart) && ConnectPart.IsNumeric())
-		{
-			ConnectSeconds = FCString::Atod(*ConnectPart);
-		}
-	}
+	ParseWriteOut(StdOut, ResponseCode, ConnectSeconds);
 
 	KISMETAI_DEV_LOG(LogKismetAIAgent, Log, TEXT("curl done: exit=%d, http=%d, exec=%d, aborted=%d"),
 		ExitCode, ResponseCode, bExecOk, bCancelled ? 1 : 0);

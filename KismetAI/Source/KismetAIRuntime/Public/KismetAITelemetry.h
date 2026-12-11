@@ -60,6 +60,9 @@ namespace KismetAITelemetry
 		int32 CacheCreationTokens = 0;
 		double CostUSD = 0.0;
 		FString ErrorMessage;
+		// KismetAIApiFailure reason of the model call that ended a failed run.
+		// Empty when no model call failed. Sent as stop_reason in its place.
+		FString FailureReason;
 	};
 
 	// Module entry / exit ---------------------------------------------------
