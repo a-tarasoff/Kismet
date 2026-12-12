@@ -564,14 +564,14 @@ TSharedRef<SWidget> SKismetAISettingsDialog::BuildConnectedCard(const FKismetAIP
 				.ColorAndOpacity(FSlateColor::UseSubduedForeground())
 			];
 	}
-	for (const FString& Tag : KindTags(Profile.bPlan, !Profile.KeySlot.IsEmpty() && !Profile.bPlan, false))
+	for (const FString& KindTag : KindTags(Profile.bPlan, !Profile.KeySlot.IsEmpty() && !Profile.bPlan, false))
 	{
 		NameRow->AddSlot()
 			.AutoWidth()
 			.VAlign(VAlign_Center)
 			.Padding(6.f, 0.f, 0.f, 0.f)
 			[
-				MakeTag(Tag)
+				MakeTag(KindTag)
 			];
 	}
 
@@ -720,14 +720,14 @@ TSharedRef<SWidget> SKismetAISettingsDialog::BuildVendorRow(const FVendor& Vendo
 			.Text(FText::FromString(Name))
 			.Font(FCoreStyle::GetDefaultFontStyle("Bold", 10))
 		];
-	for (const FString& Tag : KindTags(Vendor.bSubscription, Vendor.bApiKey, Vendor.bLocal))
+	for (const FString& KindTag : KindTags(Vendor.bSubscription, Vendor.bApiKey, Vendor.bLocal))
 	{
 		Header->AddSlot()
 			.AutoWidth()
 			.VAlign(VAlign_Center)
 			.Padding(6.f, 0.f, 0.f, 0.f)
 			[
-				MakeTag(Tag)
+				MakeTag(KindTag)
 			];
 	}
 	Header->AddSlot()
