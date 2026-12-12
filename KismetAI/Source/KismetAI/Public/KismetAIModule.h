@@ -492,6 +492,9 @@ private:
 	uint32 ServerPort = 8323;
 	bool bIsRunning = false;
 	FTSTicker::FDelegateHandle HttpStartupRetryHandle;
+	// Renews subscription sign-in tokens before they expire (KismetAISignIn::RefreshDue).
+	FTSTicker::FDelegateHandle SignInRefreshHandle;
+	FDelegateHandle ConnectionChangedHandle;   // SKismetAISettingsDialog::OnConnectionChanged
 	double HttpStartupRetryDeadline = 0.0;
 
 	bool HandleSkills(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete);

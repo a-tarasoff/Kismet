@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "KismetAISignIn.h"
+
 #include "CoreMinimal.h"
 
 struct FKismetAIAgentConfig;
@@ -32,10 +34,23 @@ enum class EKismetAIAuthStyle : uint8
 	XApiKeyAndBearer, // both — third-party Anthropic-compatible hosts disagree on which they read
 };
 
+// One model a plan profile offers ("models" in providers.json).
+struct FKismetAIProfileModel
+{
+	FString Id;
+	FString Name;
+	int32 ContextWindow = 0;   // 0 = not stated
+};
+
 struct KISMETAIRUNTIME_API FKismetAIProviderProfile
 {
 	FString Id;
 	FString DisplayName;
+	// Where the user connects providers, profiles that share a Vendor are one
+	// row and Option names each within it ("API key", "Coding Plan, China").
+	// Vendor defaults to DisplayName.
+	FString Vendor;
+	FString Option;
 	EKismetAIWireProtocol Protocol = EKismetAIWireProtocol::AnthropicMessages;
 	FString BaseUrl;            // default; may be empty for custom profiles
 	FString BaseUrlEnvVar;      // optional override from the environment
@@ -49,6 +64,16 @@ struct KISMETAIRUNTIME_API FKismetAIProviderProfile
 	bool bCustomModels = false;         // the user types any model id
 	FString StripModelSuffix;           // removed from the wire model id
 	FString KeyUrl;                     // where the user gets a key
+	bool bPlan = false;                 // a subscription plan's own key or sign-in, not pay-per-use
+	FString PlanNotice;                 // the plan's usage limits, shown where the user connects it
+	// Plan profiles: the models offered in the picker when the plan has no list
+	// endpoint, or before its list has been read.
+	TArray<FKismetAIProfileModel> Models;
+	// Account sign-in (KismetAISignIn). While signed in, the sign-in's access
+	// token is this profile's credential; a profile may also take a key.
+	EKismetAISignInFlow SignIn = EKismetAISignInFlow::None;
+	FString ResponsesPath;              // openai_responses only: path after the base URL; empty = /v1/responses
+	bool bResponsesStateless = false;   // openai_responses only: send store:false and ask for encrypted reasoning
 
 	// Model list endpoint (KismetAIModelDiscovery). "{base}" and "{origin}" are
 	// replaced with the resolved base URL and its scheme://host[:port]. Empty =
@@ -104,6 +129,8 @@ namespace KismetAIProviders
 	// The key for this profile's slot. The anthropic/openai/minimax slots
 	// live in their historical config fields; every other slot in
 	// Config.ProviderKeys. Empty when unset. Never another slot's key.
+	// A signed-in profile returns its sign-in's access token instead, read
+	// from FKismetAISignInStore so a renewed token reaches a running run.
 	KISMETAIRUNTIME_API FString GetApiKey(const FKismetAIAgentConfig& Config, const FKismetAIProviderProfile& Profile);
 
 	// Write a key into the config field that GetApiKey reads for Slot.

@@ -153,6 +153,42 @@ bool FKismetAIProviderRegistry::LoadFromJson(const FString& Json, FString& OutEr
 		Obj.TryGetBoolField(TEXT("custom_models"), P.bCustomModels);
 		Obj.TryGetStringField(TEXT("strip_model_suffix"), P.StripModelSuffix);
 		Obj.TryGetStringField(TEXT("key_url"), P.KeyUrl);
+		Obj.TryGetBoolField(TEXT("plan"), P.bPlan);
+		Obj.TryGetStringField(TEXT("plan_notice"), P.PlanNotice);
+		if (!P.PlanNotice.IsEmpty() && !P.bPlan)
+		{
+			OutError = FString::Printf(TEXT("provider '%s': plan_notice needs plan"), *P.Id);
+			return false;
+		}
+		Obj.TryGetStringField(TEXT("vendor"), P.Vendor);
+		Obj.TryGetStringField(TEXT("option"), P.Option);
+		if (P.Vendor.IsEmpty())
+		{
+			P.Vendor = P.DisplayName.IsEmpty() ? P.Id : P.DisplayName;
+		}
+		const TArray<TSharedPtr<FJsonValue>>* ModelList = nullptr;
+		if (Obj.TryGetArrayField(TEXT("models"), ModelList) && ModelList)
+		{
+			if (!P.bPlan)
+			{
+				OutError = FString::Printf(TEXT("provider '%s': models needs plan"), *P.Id);
+				return false;
+			}
+			for (const TSharedPtr<FJsonValue>& Value : *ModelList)
+			{
+				const TSharedPtr<FJsonObject>* ModelObj = nullptr;
+				FKismetAIProfileModel Model;
+				if (!Value.IsValid() || !Value->TryGetObject(ModelObj) || !ModelObj
+					|| !(*ModelObj)->TryGetStringField(TEXT("id"), Model.Id) || Model.Id.IsEmpty())
+				{
+					OutError = FString::Printf(TEXT("provider '%s': every models entry needs an id"), *P.Id);
+					return false;
+				}
+				(*ModelObj)->TryGetStringField(TEXT("name"), Model.Name);
+				(*ModelObj)->TryGetNumberField(TEXT("context_window"), Model.ContextWindow);
+				P.Models.Add(MoveTemp(Model));
+			}
+		}
 		Obj.TryGetStringField(TEXT("models_url"), P.ModelsUrl);
 		Obj.TryGetStringField(TEXT("models_format"), P.ModelsFormat);
 		Obj.TryGetStringField(TEXT("models_auth"), P.ModelsAuth);
@@ -179,7 +215,32 @@ bool FKismetAIProviderRegistry::LoadFromJson(const FString& Json, FString& OutEr
 				}
 			}
 		}
-		if (P.Auth != EKismetAIAuthStyle::None && P.KeySlot.IsEmpty())
+		FString SignIn;
+		Obj.TryGetStringField(TEXT("sign_in"), SignIn);
+		if (!KismetAISignIn::ParseFlow(SignIn, P.SignIn))
+		{
+			OutError = FString::Printf(TEXT("provider '%s': unknown sign_in '%s'"), *P.Id, *SignIn);
+			return false;
+		}
+		if (P.SignIn != EKismetAISignInFlow::None && P.Auth != EKismetAIAuthStyle::Bearer)
+		{
+			OutError = FString::Printf(TEXT("provider '%s': a sign-in sends a bearer token"), *P.Id);
+			return false;
+		}
+		Obj.TryGetStringField(TEXT("responses_path"), P.ResponsesPath);
+		Obj.TryGetBoolField(TEXT("responses_stateless"), P.bResponsesStateless);
+		if ((!P.ResponsesPath.IsEmpty() || P.bResponsesStateless) && P.Protocol != EKismetAIWireProtocol::OpenAIResponses)
+		{
+			OutError = FString::Printf(TEXT("provider '%s': responses_* fields need the openai_responses protocol"), *P.Id);
+			return false;
+		}
+		if (!P.ResponsesPath.IsEmpty() && !P.ResponsesPath.StartsWith(TEXT("/")))
+		{
+			OutError = FString::Printf(TEXT("provider '%s': responses_path starts with /"), *P.Id);
+			return false;
+		}
+		// A sign-in-only profile has no key slot: its credential is the sign-in.
+		if (P.Auth != EKismetAIAuthStyle::None && P.KeySlot.IsEmpty() && P.SignIn == EKismetAISignInFlow::None)
 		{
 			OutError = FString::Printf(TEXT("provider '%s' authenticates but has no key_slot"), *P.Id);
 			return false;
@@ -310,6 +371,15 @@ namespace KismetAIProviders
 		{
 			Url = Config.ApiBaseUrl;
 		}
+		// Copilot names the account's endpoint inside its token.
+		if (Url.IsEmpty() && Profile.SignIn == EKismetAISignInFlow::GitHubCopilot)
+		{
+			FKismetAISignInCredential Credential;
+			if (FKismetAISignInStore::Get().Find(Profile.Id, Credential) && Credential.IsSet())
+			{
+				Url = KismetAISignIn::CopilotBaseUrl(Credential.Access, Credential.Extra.FindRef(TEXT("enterprise_domain")));
+			}
+		}
 		if (Url.IsEmpty())
 		{
 			Url = Profile.BaseUrl;
@@ -321,6 +391,14 @@ namespace KismetAIProviders
 
 	FString GetApiKey(const FKismetAIAgentConfig& Config, const FKismetAIProviderProfile& Profile)
 	{
+		if (Profile.SignIn != EKismetAISignInFlow::None)
+		{
+			FKismetAISignInCredential Credential;
+			if (FKismetAISignInStore::Get().Find(Profile.Id, Credential) && Credential.IsSet())
+			{
+				return Credential.Access;
+			}
+		}
 		const FString& Slot = Profile.KeySlot;
 		if (Slot.IsEmpty())           return FString();
 		if (Slot == TEXT("anthropic")) return Config.ApiKey;
@@ -383,6 +461,16 @@ namespace KismetAIProviders
 		for (const TPair<FString, FString>& Pair : Profile.ExtraHeaders)
 		{
 			Headers.Add(FString::Printf(TEXT("%s: %s"), *Pair.Key, *Pair.Value));
+		}
+		// What the sign-in's service expects besides the token. Not sent with a
+		// pasted key: these identify the signed-in account's client.
+		if (Profile.SignIn != EKismetAISignInFlow::None)
+		{
+			FKismetAISignInCredential Credential;
+			if (FKismetAISignInStore::Get().Find(Profile.Id, Credential) && Credential.IsSet())
+			{
+				Headers.Append(KismetAISignIn::RequestHeaders(Profile.SignIn, Credential));
+			}
 		}
 		return Headers;
 	}

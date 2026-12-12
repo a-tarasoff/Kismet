@@ -2411,6 +2411,27 @@ body.chat-empty #key-hint.visible { display: block; }
 }
 .model-group-addkey:hover { text-decoration: underline; }
 .model-option.nokey .model-option-name { color: var(--ue-dim); }
+.model-search {
+	width: 100%; box-sizing: border-box; height: 30px; margin-bottom: 6px; padding: 0 10px;
+	background: var(--ue-input); color: var(--ue-foreground); border: 1px solid var(--ue-border);
+	border-radius: 6px; font: inherit; font-size: 13px; outline: none;
+}
+.model-search:focus { border-color: var(--ue-primary-hover); }
+.model-group-name { color: var(--ue-foreground); }
+.model-group-tag {
+	margin-left: 8px; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 500;
+	letter-spacing: 0; text-transform: none; border: 1px solid var(--ue-border-dropdown); color: var(--ue-pill-text);
+}
+.model-group-tag.plan { background: var(--ue-pill-plan-bg); border-color: var(--ue-pill-plan-border); color: var(--ue-pill-plan-text); }
+.model-group-note { font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--ue-dim); }
+.model-empty { padding: 10px 10px 6px; color: var(--ue-dim); font-size: 13px; line-height: 1.45; }
+.model-other-input {
+	width: calc(100% - 12px); box-sizing: border-box; height: 26px; margin: 2px 6px 4px; padding: 0 8px;
+	background: transparent; color: var(--ue-foreground); border: 1px dashed var(--ue-border-dropdown);
+	border-radius: 5px; font: inherit; font-size: 12px; outline: none;
+}
+.model-other-input:focus { border-style: solid; border-color: var(--ue-primary-hover); }
+.model-keys-link.primary { color: var(--ue-pill-plan-text); }
 .model-keys-link {
 	display: block;
 	width: 100%;
@@ -3020,6 +3041,9 @@ body.chat-empty #key-hint.visible { display: block; }
 			</button>
 		</div>
 		<div id="model-popover">
+			<input type="text" id="model-search" class="model-search" placeholder="Search models" aria-label="Search models" autocomplete="off" spellcheck="false">
+			<div id="model-list" class="model-list"></div>
+			<hr class="popover-divider">
 			<div class="model-popover-row thinking-row">
 				<label for="thinking-toggle">Thinking</label>
 				<input type="checkbox" id="thinking-toggle" class="toggle-switch">
@@ -3038,11 +3062,9 @@ body.chat-empty #key-hint.visible { display: block; }
 				<label for="fastmode-toggle" title="~2.5x faster responses at 2x token price">Fast mode <span class="fastmode-hint">2x price, ~2.5x speed</span></label>
 				<input type="checkbox" id="fastmode-toggle" class="toggle-switch">
 			</div>
-			<hr class="popover-divider">
-			<div id="model-list" class="model-list"></div>
 		</div>
 	</div>
-	<div id="key-hint"><span id="key-hint-text"></span><a onclick="openApiKeysFor(keyHintProviderId)">Add key</a></div>
+	<div id="key-hint"><span id="key-hint-text"></span><a onclick="openApiKeysFor(keyHintProviderId)">Connect</a></div>
 	<div id="account-hint">Sign in to send bug reports from the editor.<a onclick="requestAccountLogin()">Sign in</a><a class="dim" onclick="dismissAccountHint()">Not now</a></div>
 	<div id="input-disclaimer">Kismet can make mistakes. Check the results.</div>
 </div>
@@ -9152,7 +9174,12 @@ function setCurrentModel(modelId, found) {
 
 function isCurrentModelRow(m) {
 	var id = currentModelId();
-	return !!m && !!id && (m.model_id || '').toLowerCase() === id.toLowerCase();
+	if (!m || !id || (m.model_id || '').toLowerCase() !== id.toLowerCase()) return false;
+	// A plan can serve an id that is also a pay-per-use row: the checked one is
+	// the row on the provider in use.
+	var active = activeProviderId();
+	var shared = availableModels.some(function(x) { return x.model_id === m.model_id && x.provider !== m.provider; });
+	return !shared || !active || m.provider === active;
 }
 
 // "128k", "1M": context windows in the picker.
@@ -9288,8 +9315,20 @@ function doOpenModelPopover() {
 	updateEffortSegmented();
 	syncEffortRowVisibility();
 	syncFastModeRow();
+	var search = document.getElementById('model-search');
+	if (search) {
+		modelSearchText = '';
+		search.value = '';
+		search.oninput = function() {
+			modelSearchText = this.value;
+			modelSelectedIndex = 0;
+			renderModelList();
+			positionModelPopover();
+		};
+	}
 	modelPopoverEl.classList.add('visible');
 	positionModelPopover();
+	if (search) search.focus();
 	setTimeout(function() {
 		document.addEventListener('keydown', modelPickerKeyHandler);
 		document.addEventListener('mousedown', modelPopoverOutsideClick);
@@ -9359,6 +9398,12 @@ function syncEffortRowVisibility() {
 }
 
 function modelPickerKeyHandler(e) {
+	// The model id field handles its own keys.
+	if (e.target && e.target.classList && e.target.classList.contains('model-other-input')) {
+		if (e.key === 'Escape') { e.preventDefault(); closeModelPopover(); }
+		return;
+	}
+	if (!modelPickerRows.length && e.key !== 'Escape') return;
 	if (e.key === 'ArrowDown') {
 		e.preventDefault();
 		modelSelectedIndex = (modelSelectedIndex + 1) % modelPickerRows.length;
@@ -9370,9 +9415,7 @@ function modelPickerKeyHandler(e) {
 	} else if (e.key === 'Enter') {
 		e.preventDefault();
 		if (modelSelectedIndex >= 0 && modelSelectedIndex < modelPickerRows.length) {
-			var alias = modelPickerRows[modelSelectedIndex].alias;
-			closeModelPopover();
-			switchModelByAlias(alias);
+			selectModelRow(modelPickerRows[modelSelectedIndex]);
 		}
 	} else if (e.key === 'Escape') {
 		e.preventDefault();
@@ -9476,7 +9519,7 @@ function updateKeyHint() {
 	keyHintProviderId = providerNeedsKey(id) ? id : '';
 	var hint = document.getElementById('key-hint');
 	var text = document.getElementById('key-hint-text');
-	if (text) text.textContent = keyHintProviderId ? 'Add your ' + providerTitle(keyHintProviderId) + ' API key to start.' : '';
+	if (text) text.textContent = keyHintProviderId ? 'Connect ' + sectionTitle(keyHintProviderId) + ' to start.' : '';
 	if (hint) hint.classList.toggle('visible', !!keyHintProviderId);
 	updateSessionFooter();
 }
@@ -9490,24 +9533,60 @@ function openApiKeysFor(providerId) {
 
 window.addEventListener('focus', refreshProviderStatus);
 
+// A provider is connected when it can run now: a key or sign-in for a cloud
+// profile, at least one listed model for a server on this machine.
+function providerConnected(id) {
+	var p = providerStatus[id];
+	if (!p) return false;
+	if (p.needs_key) return !!p.has_key;
+	return availableModels.some(function(m) { return m.provider === id; });
+}
+
+function providerKind(id) {
+	var p = providerStatus[id] || {};
+	if (p.plan) return { label: 'Subscription', note: 'included in plan', cls: ' plan' };
+	if (p.local || !p.needs_key) return { label: 'Local', note: 'on this machine', cls: '' };
+	return { label: 'API key', note: 'pay per use', cls: '' };
+}
+
+function sectionTitle(id) {
+	var p = providerStatus[id];
+	if (p && p.plan) return (p.display_name || id).replace(/\s*\(plan\)$/i, '');
+	return providerTitle(id);
+}
+
+var modelSearchText = '';
+
+// The picker lists what can run now: one section per connected provider, each
+// one credential. Everything else is reached through "Connect another provider".
 function buildModelPickerSections() {
-	var sections = [];
-	var recent = recentModelIds.map(function(id) {
-		return availableModels.find(function(m) { return m.model_id === id; });
-	}).filter(Boolean);
-	// One recent model is just the checked row again; the section earns its
-	// place once there is something to switch back to.
-	if (recent.length >= 2) {
-		sections.push({ key: 'recent', title: 'Recent', rows: recent, showProvider: true });
-	}
+	var byProvider = {};
+	var order = [];
 	availableModels.forEach(function(m) {
 		var key = modelGroupKey(m.provider);
-		var last = sections[sections.length - 1];
-		if (!last || last.key !== key) {
-			last = { key: key, title: providerTitle(key), rows: [], showProvider: false, provider: key };
-			sections.push(last);
+		if (!byProvider[key]) { byProvider[key] = []; order.push(key); }
+		byProvider[key].push(m);
+	});
+	// A connected plan whose list has not been read still gets its section.
+	Object.keys(providerStatus).forEach(function(id) {
+		if (!byProvider[id] && providerStatus[id].plan && providerConnected(id)) { byProvider[id] = []; order.push(id); }
+	});
+	var statusKnown = Object.keys(providerStatus).length > 0;
+	var active = activeProviderId();
+	var needle = modelSearchText.trim().toLowerCase();
+	var sections = [];
+	order.forEach(function(key) {
+		// The provider in use stays listed even when its key was removed.
+		if (statusKnown && !providerConnected(key) && key !== active) return;
+		var title = sectionTitle(key);
+		var rows = byProvider[key];
+		if (needle && title.toLowerCase().indexOf(needle) < 0) {
+			rows = rows.filter(function(m) {
+				return (m.display_name || '').toLowerCase().indexOf(needle) >= 0 || (m.model_id || '').toLowerCase().indexOf(needle) >= 0;
+			});
+			if (!rows.length) return;
 		}
-		last.rows.push(m);
+		sections.push({ key: key, title: title, rows: rows, showProvider: false, provider: key });
 	});
 	return sections;
 }
@@ -9515,23 +9594,74 @@ function buildModelPickerSections() {
 function renderModelList() {
 	var sections = buildModelPickerSections();
 	modelPickerRows = [];
-	modelListEl.innerHTML = sections.map(function(section) {
-		var addKey = section.provider && providerNeedsKey(section.provider)
-			? '<button type="button" class="model-group-addkey" data-provider="' + escapeHtml(section.provider) + '">Add key</button>'
+	var body = sections.map(function(section) {
+		var p = providerStatus[section.provider] || {};
+		var kind = providerKind(section.provider);
+		var right = providerNeedsKey(section.provider)
+			? '<button type="button" class="model-group-addkey" data-provider="' + escapeHtml(section.provider) + '">Connect</button>'
+			: '<span class="model-group-note">' + kind.note + '</span>';
+		var tag = providerStatus[section.provider] ? '<span class="model-group-tag' + kind.cls + '">' + kind.label + '</span>' : '';
+		// A plan serves more ids than any list shows; the field takes one by name.
+		var other = p.plan && p.custom_models
+			? '<input type="text" class="model-other-input" data-provider="' + escapeHtml(section.provider) + '" placeholder="'
+				+ (section.rows.length ? 'Other model id' : 'Type a model id and press Enter') + '" aria-label="Other model id for ' + escapeHtml(section.title) + '" autocomplete="off" spellcheck="false">'
 			: '';
-		var source = section.provider && providerStatus[section.provider] ? providerStatus[section.provider].models_source : '';
-		var sourceTag = source ? '<span class="model-group-source" title="Where this list came from: curated = shipped with Kismet; live = the provider\'s Models API">' + escapeHtml(source) + '</span>' : '';
-		return '<div class="model-group-title"><span>' + escapeHtml(section.title) + sourceTag + '</span>' + addKey + '</div>' +
+		return '<div class="model-group-title"><span><span class="model-group-name">' + escapeHtml(section.title) + '</span>' + tag + '</span>' + right + '</div>' +
 			section.rows.map(function(m) {
 				var i = modelPickerRows.length;
 				modelPickerRows.push(m);
 				return renderModelOption(m, i, section.showProvider);
-			}).join('');
-	}).join('') +
+			}).join('') + other;
+	}).join('');
+	if (!sections.length) {
+		body = '<div class="model-empty">' + (modelSearchText.trim()
+			? 'No connected model matches. Connect another provider to see more.'
+			: 'No provider is connected yet. Connect a subscription, an API key or a local server to choose a model.') + '</div>';
+	}
+	modelListEl.innerHTML = body +
 		'<hr class="popover-divider">' +
-		'<button type="button" class="model-keys-link">API keys</button>';
+		'<button type="button" class="model-keys-link primary">' + (sections.length ? 'Connect another provider' : 'Connect a provider') + '</button>';
+	if (modelSelectedIndex >= modelPickerRows.length) modelSelectedIndex = modelPickerRows.length - 1;
 	bindModelListEvents();
 }
+
+// A plan or discovered row belongs to the provider that listed it, so it is
+// selected together with that provider; a catalog row carries its own.
+function selectModelRow(row) {
+	if (!row) return;
+	closeModelPopover();
+	if (row.plan || row.discovered) switchProvider(row.provider, row.model_id, '');
+	else switchModelByAlias(row.alias);
+}
+
+// The editor reports a key saved or removed, or a sign-in finished, in the
+// native window (SKismetAISettingsDialog::OnConnectionChanged).
+window.onProvidersChanged = function(providerId, connected) {
+	if (!window.ue || !window.ue.kismetai) return;
+	window.ue.kismetai.getavailablemodels().then(function(result) {
+		try {
+			var rows = JSON.parse(unwrapBridgeString(result));
+			if (Array.isArray(rows) && rows.length) availableModels = rows;
+		} catch (e) {}
+		window.ue.kismetai.getproviders().then(function(r) {
+			var next = {};
+			try { (JSON.parse(unwrapBridgeString(r)) || []).forEach(function(p) { if (p && p.id) next[p.id] = p; }); } catch (e) {}
+			var hadUsable = providerConnected(activeProviderId());
+			providerStatus = next;
+			updateKeyHint();
+			if (modelPopoverEl.classList.contains('visible')) renderModelList();
+			if (!connected) return;
+			var first = availableModels.find(function(m) { return m.provider === providerId; });
+			// Nothing usable was selected: start on what was just connected.
+			if (first && !hadUsable && !providerConnected(activeProviderId())) {
+				if (first.plan || first.discovered) switchProvider(providerId, first.model_id, '');
+				else switchModelByAlias(first.alias);
+			} else {
+				addStatusMessage(sectionTitle(providerId) + ' connected. Its models are in the model menu.');
+			}
+		});
+	});
+};
 
 function renderModelOption(m, i, showProvider) {
 	var isActive = isCurrentModelRow(m);
@@ -9562,14 +9692,20 @@ function bindModelListEvents() {
 		e.stopPropagation();
 		openApiKeysFor(activeProviderId());
 	});
+	modelListEl.querySelectorAll('.model-other-input').forEach(function(input) {
+		input.addEventListener('mousedown', function(e) { e.stopPropagation(); });
+		input.addEventListener('keydown', function(e) {
+			if (e.key !== 'Enter') return;
+			e.preventDefault();
+			var id = this.value.trim();
+			if (!id) return;
+			closeModelPopover();
+			switchProvider(this.dataset.provider, id, '');
+		});
+	});
 	modelListEl.querySelectorAll('.model-option').forEach(function(el) {
 		el.addEventListener('click', function() {
-			var alias = this.dataset.alias;
-			var row = modelPickerRows[parseInt(this.dataset.index)];
-			closeModelPopover();
-			// A discovered local model is only meaningful on the server that listed it.
-			if (row && row.discovered) switchProvider(row.provider, row.model_id, '');
-			else switchModelByAlias(alias);
+			selectModelRow(modelPickerRows[parseInt(this.dataset.index)]);
 		});
 		el.addEventListener('mouseenter', function() {
 			modelSelectedIndex = parseInt(this.dataset.index);
@@ -9657,7 +9793,8 @@ function switchProvider(id, model, baseUrl) {
 			syncFastModeRow();
 			updateWelcome();
 			updateModelPill();
-			addStatusMessage('Provider: ' + id + ' · model: ' + modelId);
+			refreshProviderStatus();
+			if (!isChatEmpty()) addStatusMessage('Model switched to ' + currentModelDisplay + ' on ' + sectionTitle(id));
 		});
 	});
 }

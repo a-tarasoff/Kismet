@@ -32,6 +32,7 @@
 #include "KismetAISessionStorage.h"
 #include "KismetAIDiffNodeFactory.h"
 #include "KismetAIKeyStore.h"
+#include "KismetAISignIn.h"
 #include "KismetAIServerAuth.h"
 #include "KismetAIMcpRoute.h"
 #include "KismetAILog.h"
@@ -297,6 +298,7 @@ bool TryParseThinkingMode(const FString& Value, EThinkingMode& OutMode)
 #include "Toolkits/AssetEditorToolkitMenuContext.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/Event.h"
+#include "SKismetAISettingsDialog.h"
 #include "Async/Async.h"
 
 
@@ -525,6 +527,28 @@ void FKismetAIModule::StartupModule()
 		}
 	}
 
+	// Subscription sign-ins (~/.kismet/<id>-signin_key.enc). A stored access
+	// token may have expired while the editor was closed, so renew what is due
+	// now and then once a minute; a run reads the store, so it picks up the
+	// renewed token without restarting.
+	for (const FKismetAIProviderProfile& Profile : FKismetAIProviderRegistry::Get().GetProfiles())
+	{
+		if (Profile.SignIn != EKismetAISignInFlow::None)
+		{
+			FKismetAISignInStore::Get().LoadPersisted(Profile.Id);
+		}
+	}
+	if (!IsRunningCommandlet())
+	{
+		static const int64 SignInRefreshMarginSeconds = 10 * 60;
+		KismetAISignIn::RefreshDue(SignInRefreshMarginSeconds);
+		SignInRefreshHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float)
+		{
+			KismetAISignIn::RefreshDue(SignInRefreshMarginSeconds);
+			return true;
+		}), 60.f);
+	}
+
 	// Load persisted settings (model choice, etc.)
 	const FString AnthropicBase = FPlatformMisc::GetEnvironmentVariable(TEXT("ANTHROPIC_BASE_URL"));
 	if (!AnthropicBase.IsEmpty())
@@ -549,6 +573,36 @@ void FKismetAIModule::StartupModule()
 			FKismetAIModelRegistry::Get().RefreshAllAsync(AgentConfig);
 		}
 	}
+
+	// A key saved or a sign-in finished in the settings window: read that
+	// provider's model list now, then tell the panels so the model menu shows it
+	// without being reopened.
+	ConnectionChangedHandle = SKismetAISettingsDialog::OnConnectionChanged().AddLambda([this](const FString& ProviderId, bool bConnected)
+	{
+		const FKismetAIProviderProfile* Profile = FKismetAIProviderRegistry::Get().Find(ProviderId);
+		if (!Profile)
+		{
+			return;
+		}
+		const FKismetAIAgentConfig Config = GetAgentConfig();
+		Async(EAsyncExecution::ThreadPool, [Config, ProfileCopy = *Profile, bConnected]()
+		{
+			if (bConnected && !ProfileCopy.ModelsUrl.IsEmpty())
+			{
+				FKismetAIModelRegistry::Get().RefreshProvider(Config, ProfileCopy, /*bUseCache=*/false);
+			}
+			AsyncTask(ENamedThreads::GameThread, [Id = ProfileCopy.Id, bConnected]()
+			{
+				// Touches panels only, never a UObject. The id is a providers.json id.
+				if (FModuleManager::Get().IsModuleLoaded(TEXT("KismetAI")))
+				{
+					FKismetAIModule::Get().BroadcastJS(FString::Printf(
+						TEXT("window.onProvidersChanged && window.onProvidersChanged('%s', %s)"),
+						*Id.ReplaceCharWithEscapedChar(), bConnected ? TEXT("true") : TEXT("false")));
+				}
+			});
+		});
+	});
 
 	const FString EvalModelEnv = GetEnvString(TEXT("KISMETAI_EVAL_MODEL"));
 	if (!EvalModelEnv.IsEmpty())
@@ -983,6 +1037,11 @@ void FKismetAIModule::ShutdownModule()
 	// us onto the game thread queue after this point will see WeakLife.Pin()
 	// fail and bail before touching the dying module.
 	Lifeline.Reset();
+
+	SKismetAISettingsDialog::OnConnectionChanged().Remove(ConnectionChangedHandle);
+	ConnectionChangedHandle.Reset();
+	FTSTicker::RemoveTicker(SignInRefreshHandle);
+	SignInRefreshHandle.Reset();
 
 	// Flush plugin_unloaded + remove log forwarder before any subsystem teardown
 	// can produce noise the forwarder would try to capture.

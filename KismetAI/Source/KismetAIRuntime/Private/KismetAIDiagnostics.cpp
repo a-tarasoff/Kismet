@@ -128,6 +128,7 @@ namespace KismetAIDiagnosticsInternal
 			// Activation funnel: event types, provider profile ids (Config/providers.json), run_blocked codes.
 			TEXT("panel_opened"), TEXT("provider_configured"), TEXT("run_blocked"),
 			TEXT("anthropic"), TEXT("openai"), TEXT("google"), TEXT("deepseek"), TEXT("zai"), TEXT("moonshot"), TEXT("minimax"), TEXT("openrouter"), TEXT("ollama"), TEXT("lmstudio"), TEXT("custom-anthropic"), TEXT("custom-openai"), TEXT("unknown"),
+			TEXT("opencode-go"), TEXT("opencode-go-anthropic"), TEXT("kimi-coding"), TEXT("zai-coding"), TEXT("zai-coding-cn"), TEXT("qwen-token-plan"), TEXT("qwen-token-plan-cn"), TEXT("qwen-token-plan-individual"), TEXT("qwen-token-plan-individual-cn"), TEXT("xiaomi-token-plan-ams"), TEXT("xiaomi-token-plan-sgp"), TEXT("xiaomi-token-plan-cn"), TEXT("openai-codex"), TEXT("github-copilot"), TEXT("xai"), TEXT("meta"),
 			// Refused session resumes and their journal guard (run stop reasons).
 			TEXT("unsupported_session_version"), TEXT("session_journal_missing"), TEXT("session_journal_unreadable"), TEXT("session_journal_already_exists"),
 			TEXT("invalid_settings"), TEXT("provider_unavailable"), TEXT("invalid_run_config"), TEXT("provider_confirmation_required"), TEXT("skill_unavailable"), TEXT("missing_api_key")};

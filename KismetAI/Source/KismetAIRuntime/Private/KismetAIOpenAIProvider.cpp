@@ -294,7 +294,9 @@ FString FOpenAIProvider::GetEndpointUrl(const FKismetAIAgentConfig& Config) cons
 	// The profile decides the host: api.openai.com (OPENAI_BASE_URL or a settings
 	// override allowed). Config.ApiBaseUrl is the Anthropic base and is never
 	// used here.
-	return KismetAIProviders::GetBaseUrl(Config, ProfileFor(Config)) + TEXT("/v1/responses");
+	const FKismetAIProviderProfile& Effective = ProfileFor(Config);
+	return KismetAIProviders::GetBaseUrl(Config, Effective)
+		+ (Effective.ResponsesPath.IsEmpty() ? FString(TEXT("/v1/responses")) : Effective.ResponsesPath);
 }
 
 TSharedPtr<FJsonObject> FOpenAIProvider::BuildRequestBody(
@@ -314,6 +316,13 @@ TSharedPtr<FJsonObject> FOpenAIProvider::BuildRequestBody(
 	Body->SetBoolField(TEXT("stream"), true);
 	Body->SetNumberField(TEXT("max_output_tokens"), Config.MaxTokens);
 	Body->SetStringField(TEXT("instructions"), SystemPrompt);
+	// A backend that keeps no responses (the Codex one refuses store:true) is told
+	// so, and returns reasoning as encrypted content instead of stored items.
+	if (ProfileFor(Config).bResponsesStateless)
+	{
+		Body->SetBoolField(TEXT("store"), false);
+		Body->SetArrayField(TEXT("include"), { MakeShared<FJsonValueString>(TEXT("reasoning.encrypted_content")) });
+	}
 
 	// ── Reasoning vs. non-reasoning ───────────────────────────────────────
 	const bool bReasoning = IsReasoningModel(Config.Model);

@@ -867,6 +867,36 @@ FString UKismetAIBridge::GetAvailableModels()
 		Rows.Add(MakeShared<FJsonValueObject>(Row));
 	}
 
+	// Subscription plans: the models each plan serves, named with the plan as
+	// their provider. The panel selects such a row together with its provider
+	// (SetProvider), because the same id can also be a pay-per-use row above.
+	for (const FKismetAIModelEntry& Entry : FKismetAIModelRegistry::Get().GetPlanRows())
+	{
+		TSharedPtr<FJsonObject> Row = MakeShared<FJsonObject>();
+		Row->SetStringField(TEXT("alias"), Entry.Id);
+		Row->SetStringField(TEXT("model_id"), Entry.Id);
+		Row->SetStringField(TEXT("display_name"), Entry.DisplayName);
+		Row->SetNumberField(TEXT("context_window"), Entry.ContextWindow);
+		Row->SetStringField(TEXT("tier"), FString());
+		Row->SetStringField(TEXT("recommended_effort"), Entry.RecommendedEffort);
+		Row->SetStringField(TEXT("provider"), Entry.Provider);
+		TArray<TSharedPtr<FJsonValue>> Effort;
+		for (const FString& Level : Entry.Caps.EffortLevels)
+		{
+			Effort.Add(MakeShared<FJsonValueString>(Level));
+		}
+		Row->SetArrayField(TEXT("effort_levels"), Effort);
+		Row->SetBoolField(TEXT("supports_fast_mode"), false);
+		Row->SetStringField(TEXT("context_source"), Entry.ContextSource);
+		Row->SetBoolField(TEXT("discovered"), false);
+		Row->SetBoolField(TEXT("plan"), true);
+		Row->SetBoolField(TEXT("tool_calls"), Entry.Caps.bToolCalls);
+		Row->SetBoolField(TEXT("image_input"), Entry.Caps.bImageInput);
+		Row->SetNumberField(TEXT("input_price"), 0.0);
+		Row->SetNumberField(TEXT("output_price"), 0.0);
+		Rows.Add(MakeShared<FJsonValueObject>(Row));
+	}
+
 	FString Json;
 	TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> Writer =
 		TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Json);
@@ -884,6 +914,8 @@ FString UKismetAIBridge::GetProviders()
 		TSharedPtr<FJsonObject> Row = MakeShared<FJsonObject>();
 		Row->SetStringField(TEXT("id"), Profile.Id);
 		Row->SetStringField(TEXT("display_name"), Profile.DisplayName);
+		Row->SetStringField(TEXT("vendor"), Profile.Vendor);
+		Row->SetStringField(TEXT("option"), Profile.Option);
 		Row->SetStringField(TEXT("protocol"),
 			Profile.Protocol == EKismetAIWireProtocol::AnthropicMessages ? TEXT("anthropic_messages")
 			: Profile.Protocol == EKismetAIWireProtocol::OpenAIResponses ? TEXT("openai_responses")
@@ -894,6 +926,8 @@ FString UKismetAIBridge::GetProviders()
 		Row->SetBoolField(TEXT("has_key"), KismetAIProviders::HasUsableKey(Config, Profile));
 		Row->SetStringField(TEXT("key_url"), Profile.KeyUrl);
 		Row->SetStringField(TEXT("key_env"), Profile.KeyEnvVar);
+		Row->SetBoolField(TEXT("plan"), Profile.bPlan);
+		Row->SetStringField(TEXT("plan_notice"), Profile.PlanNotice);
 		Row->SetStringField(TEXT("base_url"), KismetAIProviders::GetBaseUrl(Config, Profile));
 		Row->SetBoolField(TEXT("base_url_overridden"), Config.ProviderBaseUrls.Contains(Profile.Id));
 		Row->SetBoolField(TEXT("active"), Profile.Id == ActiveId);
